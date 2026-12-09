@@ -27,15 +27,18 @@ _CUSTOM_CM_RE = re.compile(r"([\d.]+)\s*x\s*([\d.]+)\s*cm", re.IGNORECASE)
 
 def parse_print_format(format_str: str | None) -> Optional[Tuple[float, float]]:
     """
-    Converte uma string de formato (ex.: '10x15 cm', 'A4', '12x18 cm') em
+    Converte uma string de formato (ex.: '10x15 cm', '15 × 21 cm', 'A4') em
     (largura_cm, altura_cm). Retorna None se não for reconhecida.
     """
     if not format_str:
         return None
-    for key, dims in STANDARD_PRINT_FORMATS.items():
-        if key in format_str:
-            return dims
-    m = _CUSTOM_CM_RE.search(format_str.replace(",", "."))
+    normalized = format_str.replace("×", "x").strip()
+    compact = re.sub(r"\s*x\s*", "x", normalized, flags=re.IGNORECASE)
+    for target in (normalized, compact):
+        for key, dims in STANDARD_PRINT_FORMATS.items():
+            if key in target:
+                return dims
+    m = _CUSTOM_CM_RE.search(normalized.replace(",", "."))
     if m:
         w, h = float(m.group(1)), float(m.group(2))
         if w > 0 and h > 0:

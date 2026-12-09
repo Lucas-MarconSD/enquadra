@@ -186,9 +186,9 @@ class CropBoxOverlay(QGraphicsObject):
         crop_path = QPainterPath()
         crop_path.addRect(self._crop_rect)
         path.addPath(crop_path)
-        painter.fillPath(path, QColor(0, 0, 0, 155))
+        painter.fillPath(path, QColor(17, 46, 37, 155))
 
-        accent = QColor("#F39C12") if self._crop_source == "manual" else QColor("#0A84FF")
+        accent = QColor("#F3BD59") if self._crop_source == "manual" else QColor("#D3E7B3")
         border_w = max(1.5, min(self._image_rect.width(), self._image_rect.height()) * 0.003)
         painter.setPen(QPen(accent, border_w))
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -221,6 +221,8 @@ class PreviewGraphicsView(QGraphicsView):
 
     def __init__(self, scene: QGraphicsScene, parent=None):
         super().__init__(scene, parent)
+        self.setBackgroundBrush(QBrush(QColor("#F3F5F3")))
+        self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)

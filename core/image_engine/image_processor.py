@@ -5,7 +5,7 @@ Image Engine: Image Processor
 Applies non-destructive adjustments from an ImageState to a PIL Image.
 """
 import logging
-from PIL import Image, ImageEnhance
+from PIL import Image, ImageEnhance, ImageOps
 
 from core.models.image_state import ImageState
 
@@ -33,6 +33,11 @@ class ImageProcessor:
                 processed_image = self._apply_tone(processed_image, op.get("settings", {}))
             elif op_type == "rotation":
                 processed_image = self._apply_rotation(processed_image, op.get("degrees", 0.0))
+            elif op_type == "flip":
+                if op.get("horizontal"):
+                    processed_image = ImageOps.mirror(processed_image)
+                if op.get("vertical"):
+                    processed_image = ImageOps.flip(processed_image)
             elif op_type == "crop":
                 processed_image = self._apply_crop(processed_image, op.get("box", {}))
             elif op_type == "resize":

@@ -162,27 +162,32 @@ class SlotGraphicsItem(QGraphicsItem):
     def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent):
         if not self.pixmap:
             return super().mouseMoveEvent(event)
-            
-        if QLineF(event.screenPos(), event.buttonDownScreenPos(Qt.MouseButton.Left)).length() < QApplication.startDragDistance():
+
+        if QLineF(
+            event.screenPos(), event.buttonDownScreenPos(Qt.MouseButton.LeftButton)
+        ).length() < QApplication.startDragDistance():
             return
-            
+
         # Check if the event is a drag (left button hold)
         if event.buttons() != Qt.MouseButton.LeftButton:
             return super().mouseMoveEvent(event)
-            
+
+        drag_widget = event.widget()
+        if drag_widget is None:
+            return super().mouseMoveEvent(event)
+
         # Start drag
-        drag = QDrag(event.widget())
-        mime_data = drag.mimeData()
-        
+        drag = QDrag(drag_widget)
+
         from PySide6.QtCore import QMimeData
         mime = QMimeData()
         mime.setText(f"slot_id:{self.slot_id}")
         drag.setMimeData(mime)
-        
+
         drag.setPixmap(self.pixmap.scaled(100, 100, Qt.AspectRatioMode.KeepAspectRatio))
         drag.setHotSpot(event.pos().toPoint())
-        
-        drag.exec_(Qt.DropAction.MoveAction)
+
+        drag.exec(Qt.DropAction.MoveAction)
         
     def dragEnterEvent(self, event):
         if event.mimeData().hasText() and event.mimeData().text().startswith("slot_id:"):

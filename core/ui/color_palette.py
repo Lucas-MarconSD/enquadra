@@ -1,37 +1,43 @@
-"""
-Centralized Color Palette for Photo Batch Pro.
-"""
+"""Centralized Color Palette compatibility layer backed by Enquadra Colors."""
+from ui.theme.colors import Colors
+
 
 class ColorPalette:
     class Background:
-        PRIMARY = "#18181A"      # Main windows, central areas
-        SECONDARY = "#1E1E1E"    # Sidebars, grid backgrounds
-        TERTIARY = "#252526"     # Toolbars, right panels, tabs
+        PRIMARY = Colors.BG_CENTRAL
+        SECONDARY = Colors.BG_GENERAL
+        TERTIARY = Colors.BG_PANEL
+        DARK_NAV = Colors.NAV_BG
 
     class Border:
-        DEFAULT = "#333333"      # Divisórias comuns
-        FOCUS = "#0A84FF"        # Inputs focados
-        LIGHT = "#3C3C3C"        # Inputs e bordas leves
+        DEFAULT = Colors.BORDER_MAIN
+        FOCUS = Colors.PRIMARY
+        LIGHT = Colors.BORDER_SOFT
 
     class Text:
-        PRIMARY = "#E0E0E0"
-        SECONDARY = "#AAAAAA"
-        DISABLED = "#555555"
-        ON_PRIMARY = "#FFFFFF"   # Text on Accent or primary buttons
+        PRIMARY = Colors.TEXT_PRIMARY
+        SECONDARY = Colors.TEXT_SECONDARY
+        MUTED = Colors.TEXT_MUTED
+        DISABLED = Colors.TEXT_DISABLED
+        ON_PRIMARY = Colors.BG_PANEL
 
     class Accent:
-        BASE = "#0A84FF"         # Azul principal (Lightroom/Capture One)
-        HOVER = "#1A94FF"        # Botões hover
-        TRANSPARENT_10 = "rgba(10, 132, 255, 0.1)" # Fundo botão ativo
-        TRANSPARENT_20 = "rgba(10, 132, 255, 0.2)" # Hover botão ativo
+        BASE = Colors.PRIMARY
+        HOVER = Colors.HOVER_GREEN
+        CONFIRM = Colors.CONFIRM_GREEN
+        LIME = Colors.LIME
+        MINT = Colors.MINT
+        TRANSPARENT_10 = "rgba(23, 63, 50, 0.10)"
+        TRANSPARENT_20 = "rgba(23, 63, 50, 0.18)"
 
     class Status:
-        SUCCESS = "#27AE60"
-        WARNING = "#F39C12"
-        DANGER = "#E74C3C"       # Error red
-        INFO = "#0A84FF"
+        SUCCESS = Colors.CONFIRM_GREEN
+        IDEAL = Colors.QUALITY_IDEAL
+        WARNING = Colors.QUALITY_ATTENTION
+        DANGER = Colors.QUALITY_CRITICAL
+        INFO = Colors.MEDIUM_GREEN
 
     class Action:
-        HOVER = "#2A2A2B"        # Hover generico de listas
-        HOVER_LIGHT = "#3C3C3C"  # Hover de botões escuros
-        SELECTED = "#2A2A2B"     # Background de item selecionado
+        HOVER = Colors.BG_PILL
+        HOVER_LIGHT = Colors.BG_SECONDARY
+        SELECTED = Colors.MINT

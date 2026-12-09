@@ -34,6 +34,7 @@ class ExportWorkerSignals(QObject):
     """Signals for the export worker."""
 
     progress = Signal(int, int, str)  # current, total, time_remaining
+    current_file = Signal(str)        # filename currently being exported
     item_processed = Signal(str, bool)  # item_id, success
     finished = Signal(int, int)  # success_count, error_count
 
@@ -61,6 +62,7 @@ class ExportWorker(QObject):
         embed_icc: bool = True,
         cache_manager: CacheManager | None = None,
         format_key: str = "",
+        fit_mode: str = "smart",
     ):
         super().__init__()
         self.catalog_manager = catalog_manager
@@ -78,6 +80,7 @@ class ExportWorker(QObject):
         self.orientation = orientation or "Auto"
         self.embed_icc = embed_icc
         self.cache_manager = cache_manager
+        self.fit_mode = fit_mode or "smart"
         self.format_key = format_key or (
             f"{width_cm:g}x{height_cm:g} cm|{self.orientation}" if (width_cm and height_cm) else ""
         )
@@ -455,14 +458,54 @@ class ExportWorker(QObject):
 
         orig_w, orig_h = image.size
         state = ImageState.from_json(state_json) if state_json else ImageState()
-        state = self._ensure_smart_crop(
-            item_id,
-            image,
-            state,
-            ratio_override=ratio_override,
-            orientation_override=orientation_override,
-            format_key_override=format_key_override,
-        )
+        self.signals.current_file.emit(Path(input_path).name)
+
+        fit_lower = self.fit_mode.lower()
+        if "none" in fit_lower or "sem" in fit_lower:
+            operations = [op for op in state.to_operations_list() if op.get("type") != "crop"]
+            return self.processor.apply_operations(image, operations), input_path, icc_bytes
+
+        if ("contain" in fit_lower or "conter" in fit_lower) and resize_to_print and self.width_cm and self.height_cm:
+            operations = [op for op in state.to_operations_list() if op.get("type") != "crop"]
+            adjusted = self.processor.apply_operations(image, operations)
+            target_w, target_h = target_pixels_for_print(
+                self.width_cm,
+                self.height_cm,
+                self.dpi,
+                adjusted.size[0],
+                adjusted.size[1],
+                orientation=self.orientation,
+            )
+            contained = adjusted.copy()
+            contained.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (target_w, target_h), (255, 255, 255))
+            off_x = (target_w - contained.size[0]) // 2
+            off_y = (target_h - contained.size[1]) // 2
+            canvas.paste(contained, (off_x, off_y))
+            return canvas, input_path, icc_bytes
+
+        if ("center" in fit_lower or "central" in fit_lower) and state.crop_source != "manual":
+            eff_ratio = ratio_override if ratio_override is not None else self.target_ratio
+            if eff_ratio:
+                crop_px = self._composition_analyzer.get_recommended_crop(
+                    {"composition_mode": "center"}, orig_w, orig_h, eff_ratio,
+                    orientation=(orientation_override or self.orientation),
+                )
+                state.crop = CropState(
+                    x=crop_px["x"] / orig_w,
+                    y=crop_px["y"] / orig_h,
+                    width=crop_px["width"] / orig_w,
+                    height=crop_px["height"] / orig_h,
+                )
+        else:
+            state = self._ensure_smart_crop(
+                item_id,
+                image,
+                state,
+                ratio_override=ratio_override,
+                orientation_override=orientation_override,
+                format_key_override=format_key_override,
+            )
 
         operations = state.to_operations_list()
         if resize_to_print and self.width_cm and self.height_cm:

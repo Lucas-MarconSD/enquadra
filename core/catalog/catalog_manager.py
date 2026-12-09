@@ -54,11 +54,22 @@ class CatalogManager(QObject):
         """Returns a list of all image IDs in the catalog."""
         return self._repository.get_all_image_ids()
         
-    def get_paginated_view_data(self, offset: int, limit: int) -> list[dict[str, str]]:
-        """
-        Gets a "page" of data required for the gallery view.
-        """
-        return self._repository.get_paginated_ids_and_thumbnails(offset, limit)
+    def get_paginated_view_data(
+        self, offset: int, limit: int, search_query: str = ""
+    ) -> list[dict]:
+        """Gets a page of data required for the gallery view."""
+        return self._repository.get_paginated_images(offset, limit, search_query=search_query)
+
+    def get_all_summaries(self, search_query: str = "") -> list[dict]:
+        """Retorna metadados leves para contagem, filtros de qualidade e modelo virtual."""
+        return self._repository.get_all_summaries(search_query=search_query)
+
+    def remove_images(self, image_ids: list[str]) -> int:
+        """Remove imagens apenas do catálogo da sessão, preservando os originais."""
+        removed = self._repository.delete_by_ids(image_ids)
+        if removed:
+            self.catalog_changed.emit()
+        return removed
 
     def get_images_by_ids(self, image_ids: list[str]) -> list[dict[str, any]]:
         """Retrieves full data for a list of image IDs."""
@@ -76,7 +87,13 @@ class CatalogManager(QObject):
 
     def close(self):
         """Closes the database connection."""
-        if self._conn:
+        if hasattr(self, "_repository") and self._repository:
+            with self._repository._lock:
+                self._repository._closed = True
+                if self._conn:
+                    self._conn.close()
+                    logger.info("Database connection closed.")
+        elif self._conn:
             self._conn.close()
             logger.info("Database connection closed.")
 

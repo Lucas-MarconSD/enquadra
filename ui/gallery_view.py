@@ -1,340 +1,443 @@
 """
-UI: Gallery View
-================
+UI: Gallery View Virtualizada (QListView + QAbstractListModel + QStyledItemDelegate).
 
-A truly virtualized gallery view for displaying thousands of images
-from the database catalog without high memory usage.
+Otimizada para milhares de fotografias sem criar QWidgets individuais por foto,
+mantendo carregamento assíncrono, Grade (4/3 colunas) e Lista (70 px), atalhos
+de teclado, seleção múltipla e menu contextual.
 """
-import logging
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QRect, Signal, Slot
-from PySide6.QtGui import QPixmap, QPainter
-from PySide6.QtWidgets import QAbstractScrollArea, QWidget
+from PySide6.QtCore import QModelIndex, QPoint, QSize, Qt, Signal, Slot
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QListView,
+    QMenu,
+    QProgressBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from core.catalog.catalog_manager import CatalogManager
-from core.image_quality.print_formats import parse_print_format
-from ui.ui_constants import (
-    ITEM_WIDTH,
-    ITEM_HEIGHT,
-    HORIZONTAL_SPACING,
-    VERTICAL_SPACING,
-)
-from ui.widgets.image_item_widget import ImageItemWidget
+from core.ui.icon_manager import IconManager
+from ui.components.buttons import SecondaryButton
+from ui.components.empty_state import EmptyState
+from ui.components.photo_card import PhotoCardDelegate
+from ui.models.gallery_model import GalleryModel, PAGE_SIZE
+from ui.models.selection_model import PhotoSelectionModel
+from ui.theme.colors import Colors
 
-logger = logging.getLogger(__name__)
 
-class GalleryView(QAbstractScrollArea):
+class _ResponsiveListView(QListView):
+    """QListView com cálculo responsivo de colunas, hover no lápis e atalhos."""
+
+    edit_requested = Signal(str)
+    preview_requested = Signal(str)
+    delete_requested = Signal(list)
+    context_reframe = Signal(list)
+
+    def __init__(
+        self,
+        model: GalleryModel,
+        selection: PhotoSelectionModel,
+        delegate: PhotoCardDelegate,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self.gallery_model = model
+        self.selection_model = selection
+        self.card_delegate = delegate
+
+        self.setObjectName("GalleryListView")
+        self.setModel(model)
+        self.setItemDelegate(delegate)
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setFlow(QListView.Flow.LeftToRight)
+        self.setWrapping(True)
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setMovement(QListView.Movement.Static)
+        self.setSpacing(12)
+        self.setUniformItemSizes(True)
+        self.setSelectionMode(QListView.SelectionMode.NoSelection)
+        self.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+
+        self.customContextMenuRequested.connect(self._open_context_menu)
+        self.doubleClicked.connect(self._on_double_click)
+
+    def update_grid_metrics(self) -> None:
+        vp_w = max(320, self.viewport().width())
+        if self.card_delegate.view_mode() == "list":
+            self.setSpacing(6)
+            row_w = max(400, vp_w - 16)
+            self.card_delegate.set_card_size(row_w, 72)
+            self.setGridSize(QSize(row_w, 76))
+            return
+
+        # 4 colunas em telas Full HD / grandes (>= 880 px no viewport); 3 em menores; 2 em muito estreitas
+        cols = 4 if vp_w >= 860 else (3 if vp_w >= 560 else 2)
+        h_gap = 12
+        v_gap = 17
+        avail_w = vp_w - (cols + 1) * h_gap - 6
+        card_w = max(155, math.floor(avail_w / cols))
+        thumb_h = int(round((card_w - 8) / 1.28))
+        card_h = thumb_h + 48
+
+        self.setSpacing(0)
+        self.card_delegate.set_card_size(card_w, card_h)
+        self.setGridSize(QSize(card_w + h_gap, card_h + v_gap))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.update_grid_metrics()
+
+    def mouseMoveEvent(self, event) -> None:
+        idx = self.indexAt(event.position().toPoint())
+        hovered_id = None
+        if idx.isValid():
+            data = self.gallery_model.row_data(idx.row())
+            hovered_id = data.get("id") if data else None
+        if hovered_id != self.card_delegate._hovered_id:
+            self.card_delegate.set_hovered_id(hovered_id)
+            self.viewport().update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self.card_delegate.set_hovered_id(None)
+        self.viewport().update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            idx = self.indexAt(pos)
+            if idx.isValid():
+                self.setCurrentIndex(idx)
+                row = self.gallery_model.row_data(idx.row())
+                if row:
+                    item_id = row["id"]
+                    item_rect = self.visualRect(idx)
+                    mode = self.card_delegate.view_mode()
+                    if PhotoCardDelegate.pencil_rect(item_rect, mode).contains(pos):
+                        self.selection_model.set_active(item_id)
+                        self.edit_requested.emit(item_id)
+                        return
+
+                    cb_hit = PhotoCardDelegate.checkbox_rect(item_rect, mode).contains(pos)
+                    mods = event.modifiers()
+                    shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                    ctrl = bool(
+                        mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier)
+                    )
+                    self.selection_model.handle_click(
+                        item_id,
+                        self.gallery_model.ordered_filtered_ids(),
+                        checkbox_hit=cb_hit,
+                        shift=shift,
+                        ctrl=ctrl,
+                    )
+                    return
+        super().mousePressEvent(event)
+
+    def _on_double_click(self, idx: QModelIndex) -> None:
+        if not idx.isValid():
+            return
+        row = self.gallery_model.row_data(idx.row())
+        if row:
+            self.selection_model.set_active(row["id"])
+            self.edit_requested.emit(row["id"])
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            target = self.selection_model.active_id
+            if target:
+                self.edit_requested.emit(target)
+                return
+        if key == Qt.Key.Key_Space:
+            target = self.selection_model.active_id
+            if target:
+                self.preview_requested.emit(target)
+                return
+        if key == Qt.Key.Key_Delete:
+            targets = list(self.selection_model.selected_ids)
+            if not targets and self.selection_model.active_id:
+                targets = [self.selection_model.active_id]
+            if targets:
+                self.delete_requested.emit(targets)
+                return
+
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            super().keyPressEvent(event)
+            idx = self.currentIndex()
+            if idx.isValid():
+                row = self.gallery_model.row_data(idx.row())
+                if row:
+                    self.selection_model.set_active(row["id"])
+                    self.selection_model.anchor_id = row["id"]
+            return
+
+        super().keyPressEvent(event)
+
+    def _open_context_menu(self, pos: QPoint) -> None:
+        idx = self.indexAt(pos)
+        if not idx.isValid():
+            return
+        row = self.gallery_model.row_data(idx.row())
+        if not row:
+            return
+        item_id = row["id"]
+        self.selection_model.set_active(item_id)
+
+        targets = list(self.selection_model.selected_ids) or [item_id]
+        menu = QMenu(self)
+
+        act_edit = QAction(IconManager.icon("pencil", Colors.TEXT_PRIMARY, 15), "Editar enquadramento", self)
+        act_edit.triggered.connect(lambda: self.edit_requested.emit(item_id))
+
+        act_preview = QAction(IconManager.icon("maximize-2", Colors.TEXT_PRIMARY, 15), "Prévia ampliada (Espaço)", self)
+        act_preview.triggered.connect(lambda: self.preview_requested.emit(item_id))
+
+        act_reframe = QAction(
+            IconManager.icon("sparkles", Colors.PRIMARY, 15),
+            f"Recalcular enquadramento inteligente ({len(targets)})",
+            self,
+        )
+        act_reframe.triggered.connect(lambda: self.context_reframe.emit(targets))
+
+        act_toggle = QAction(
+            IconManager.icon("check", Colors.CONFIRM_GREEN, 15),
+            "Remover da seleção" if item_id in self.selection_model.selected_ids else "Selecionar fotografia",
+            self,
+        )
+        act_toggle.triggered.connect(
+            lambda: self.selection_model.handle_click(
+                item_id, self.gallery_model.ordered_filtered_ids(), checkbox_hit=True
+            )
+        )
+
+        act_remove = QAction(
+            IconManager.icon("trash-2", Colors.QUALITY_CRITICAL_TEXT, 15),
+            "Remover do catálogo (mantém original no disco)",
+            self,
+        )
+        act_remove.triggered.connect(lambda: self.delete_requested.emit(targets))
+
+        menu.addAction(act_edit)
+        menu.addAction(act_preview)
+        menu.addSeparator()
+        menu.addAction(act_reframe)
+        menu.addAction(act_toggle)
+        menu.addSeparator()
+        menu.addAction(act_remove)
+        menu.exec(self.viewport().mapToGlobal(pos))
+
+
+class GalleryView(QWidget):
     """
-    A scroll area that efficiently displays items from the database catalog
-    by only loading data for the visible portion of the viewport.
+    Contêiner completo da galeria virtualizada com estados vazios, paginação
+    progressiva ('Exibindo X de Y fotos · Carregar mais 40') e drag & drop.
     """
+
     item_clicked = Signal(str)
+    edit_requested = Signal(str)
+    preview_requested = Signal(str)
+    selection_changed = Signal(int)
+    stats_changed = Signal()
+    files_dropped = Signal(list)
+    open_folder_requested = Signal()
+    filters_reset = Signal()
+    remove_from_catalog_requested = Signal(list)
+    reframe_requested = Signal(list)
+    load_error = Signal(str, str)
 
-    def __init__(self, catalog_manager: CatalogManager, parent: QWidget | None = None):
+    def __init__(self, catalog_manager: CatalogManager | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.catalog_manager = catalog_manager
+        self.selection_model = PhotoSelectionModel(self)
+        self.model = GalleryModel(self.selection_model, catalog_manager, self)
+        self.delegate = PhotoCardDelegate(self)
 
-        # --- Layout & Sizing ---
-        self.item_size = QSize(ITEM_WIDTH, ITEM_HEIGHT)
-        self.h_spacing = HORIZONTAL_SPACING
-        self.v_spacing = VERTICAL_SPACING
-        self._columns = 0
-        self._total_items = 0
-        self._item_rects: list[QRect] = []
-
-        # --- Virtualization State ---
-        self._active_widgets: dict[str, ImageItemWidget] = {}
-        self._visible_item_data: dict[str, dict] = {}
-        self.selected_ids: set[str] = set()
-        self.current_crop_ratio: float | None = None
-        self.current_width_cm: float | None = None
-        self.current_height_cm: float | None = None
+        self.current_crop_ratio: float | None = 15.0 / 21.0
         self.current_dpi: int = 300
-        self.current_crop_format_str: str = ""
+        self.current_crop_format_str: str = "15x21 cm"
 
+        self.setAcceptDrops(True)
+        self._setup_ui()
         self._connect_signals()
+        self._sync_states()
 
-        # The viewport is where the widgets will live
-        self.setViewport(QWidget(self))
-        self.viewport().setMouseTracking(True)
-        
-        self.verticalScrollBar().valueChanged.connect(self._on_scroll)
-        
-        self.reload_items()
+    @property
+    def selected_ids(self) -> set[str]:
+        return self.selection_model.selected_ids
 
-    def reload_catalog(self):
-        """Re-initializes the view with a new catalog manager."""
-        self._connect_signals()
-        self.selected_ids.clear()
-        self.reload_items()
+    @selected_ids.setter
+    def selected_ids(self, value: set[str]) -> None:
+        self.selection_model.selected_ids = set(value)
+        self.selection_model.selection_changed.emit(len(self.selection_model.selected_ids))
 
-    def _connect_signals(self):
-        """Connect to the catalog manager to be notified of data changes."""
-        if self.catalog_manager:
-            self.catalog_manager.catalog_changed.connect(self.reload_items)
-            self.catalog_manager.items_updated.connect(self._on_items_updated)
+    def _setup_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
 
-    @Slot()
-    def select_all(self):
-        """Selects all items currently in the catalog."""
-        if not self.catalog_manager:
+        self.list_view = _ResponsiveListView(
+            self.model, self.selection_model, self.delegate, parent=self
+        )
+        layout.addWidget(self.list_view, 1)
+
+        self.empty_state = EmptyState(parent=self)
+        self.empty_state.setVisible(False)
+        layout.addWidget(self.empty_state, 1)
+
+        # Rodapé de paginação progressiva (Seção 13)
+        self.pagination_footer = QWidget()
+        self.pagination_footer.setObjectName("PaginationFooter")
+        p_layout = QHBoxLayout(self.pagination_footer)
+        p_layout.setContentsMargins(4, 2, 4, 6)
+        p_layout.setSpacing(12)
+
+        self.lbl_pagination = QLabel("Exibindo 0 de 0 fotos")
+        self.lbl_pagination.setObjectName("PaginationText")
+
+        self.progress_pagination = QProgressBar()
+        self.progress_pagination.setObjectName("PaginationProgress")
+        self.progress_pagination.setTextVisible(False)
+        self.progress_pagination.setFixedWidth(140)
+
+        self.btn_load_more = SecondaryButton(f"Carregar mais {PAGE_SIZE}", height=32)
+        self.btn_load_more.clicked.connect(lambda: self.model.load_more(PAGE_SIZE))
+
+        p_layout.addWidget(self.lbl_pagination)
+        p_layout.addWidget(self.progress_pagination)
+        p_layout.addStretch(1)
+        p_layout.addWidget(self.btn_load_more)
+
+        layout.addWidget(self.pagination_footer)
+
+    def _connect_signals(self) -> None:
+        self.selection_model.active_changed.connect(
+            lambda item_id: self.item_clicked.emit(item_id or "")
+        )
+        self.selection_model.selection_changed.connect(self.selection_changed)
+
+        self.model.stats_updated.connect(self._sync_states)
+        self.model.stats_updated.connect(self.stats_changed)
+        self.model.load_error.connect(self.load_error)
+
+        self.list_view.edit_requested.connect(self.edit_requested)
+        self.list_view.preview_requested.connect(self.preview_requested)
+        self.list_view.delete_requested.connect(self.remove_from_catalog_requested)
+        self.list_view.context_reframe.connect(self.reframe_requested)
+
+        self.empty_state.action_triggered.connect(self._on_empty_action)
+
+    def _on_empty_action(self) -> None:
+        if self.catalog_manager and self.model.total_catalog_count() > 0:
+            self.model.reset_filters()
+            self.filters_reset.emit()
+            self.stats_changed.emit()
+        else:
+            self.open_folder_requested.emit()
+
+    def _sync_states(self) -> None:
+        shown = self.model.shown_count()
+        filtered_total = self.model.total_filtered_count()
+        catalog_total = self.model.total_catalog_count()
+
+        has_items = filtered_total > 0
+        self.list_view.setVisible(has_items)
+        self.empty_state.setVisible(not has_items)
+        self.pagination_footer.setVisible(has_items)
+
+        if not has_items:
+            if not self.catalog_manager:
+                self.empty_state.configure(
+                    "folder",
+                    "Nenhuma sessão aberta",
+                    "Escolha uma pasta com suas fotografias ou arraste os arquivos para começar.",
+                    "Abrir pasta",
+                )
+            elif catalog_total == 0:
+                self.empty_state.configure(
+                    "image",
+                    "Pasta sem fotografias compatíveis",
+                    "Adicione imagens JPG, PNG, TIFF, WEBP ou RAW suportadas à sessão.",
+                    "Abrir outra pasta",
+                )
+            else:
+                self.empty_state.configure(
+                    "search",
+                    "Nenhuma fotografia encontrada",
+                    "Nenhuma imagem corresponde à busca ou filtro de qualidade atual.",
+                    "Limpar filtros",
+                )
             return
-        # A simple way to select all is to fetch all IDs from the catalog.
-        all_ids = self.catalog_manager.get_all_image_ids()
-        self.selected_ids = set(all_ids)
-        # Update currently visible widgets
-        for item_id, widget in self._active_widgets.items():
-            widget.set_selected(True)
-            widget.set_crop_ratio(self.current_crop_ratio)
-            widget.dimension_label.setText(self.current_crop_format_str)
-            widget.dimension_label.setVisible(bool(self.current_crop_ratio))
-            if self.current_width_cm and self.current_height_cm:
-                widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
-        logger.info(f"Selected all {len(self.selected_ids)} items.")
+
+        self.lbl_pagination.setText(f"Exibindo {shown} de {filtered_total} fotos")
+        self.progress_pagination.setRange(0, max(1, filtered_total))
+        self.progress_pagination.setValue(shown)
+
+        remaining = self.model.remaining_count()
+        if remaining > 0:
+            next_batch = min(PAGE_SIZE, remaining)
+            self.btn_load_more.setText(f"Carregar mais {next_batch}")
+            self.btn_load_more.setVisible(True)
+        else:
+            self.btn_load_more.setVisible(False)
+
+    def reload_catalog(self) -> None:
+        self.selection_model.deselect_all()
+        self.selection_model.set_active(None)
+        self.model.set_catalog_manager(self.catalog_manager)
+        self.list_view.update_grid_metrics()
 
     @Slot()
-    def deselect_all(self):
-        """Deselects all items."""
-        self.selected_ids.clear()
-        for item_id, widget in self._active_widgets.items():
-            widget.set_selected(False)
-            widget.set_crop_ratio(None)
-            widget.dimension_label.setVisible(False)
-            widget.clear_quality()
-        logger.info("Deselected all items.")
+    def reload_items(self) -> None:
+        self.model.reload_from_db()
 
-    @Slot(str)
-    def set_global_crop_format(self, format_str: str):
-        """Sets the global crop format and updates all selected items instantly."""
-        self.set_print_settings(format_str, self.current_dpi)
+    @Slot()
+    def select_all(self) -> None:
+        self.selection_model.select_all(self.model.ordered_filtered_ids())
+
+    @Slot()
+    def deselect_all(self) -> None:
+        self.selection_model.deselect_all()
+
+    def set_search_query(self, query: str) -> None:
+        self.model.set_search_query(query)
+
+    def set_quality_filter(self, filter_key: str) -> None:
+        self.model.set_quality_filter(filter_key)
+
+    def set_view_mode(self, mode: str) -> None:
+        self.delegate.set_view_mode(mode)
+        self.list_view.update_grid_metrics()
+        self.list_view.viewport().update()
 
     @Slot(str, int, str)
-    def set_print_settings(self, format_str: str, dpi: int, orientation: str = "Auto"):
-        """Atualiza formato físico e DPI para prévia de corte e avaliação de qualidade."""
+    def set_print_settings(self, format_str: str, dpi: int, orientation: str = "Auto") -> None:
         self.current_dpi = int(dpi)
-        dims = parse_print_format(format_str)
-        if dims:
-            w, h = dims
-            self.current_crop_ratio = w / h if h != 0 else 1.0
-            self.current_width_cm = w
-            self.current_height_cm = h
+        self.current_crop_format_str = format_str or "15x21 cm"
+        self.model.set_print_settings(format_str, dpi, orientation)
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
         else:
-            self.current_crop_ratio = None
-            self.current_width_cm = None
-            self.current_height_cm = None
-        self.current_crop_format_str = format_str if format_str else ""
-                
-        # Update all active widgets that are selected
-        for item_id, widget in self._active_widgets.items():
-            if item_id in self.selected_ids:
-                widget.set_crop_ratio(self.current_crop_ratio)
-                widget.dimension_label.setText(self.current_crop_format_str)
-                widget.dimension_label.setVisible(bool(self.current_crop_ratio))
-                
-                if self.current_width_cm and self.current_height_cm:
-                    widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
-                else:
-                    widget.clear_quality()
+            event.ignore()
 
-    @Slot(str, bool)
-    def _on_selection_changed(self, item_id: str, is_selected: bool):
-        """Updates the internal set when a widget is manually checked/unchecked."""
-        if is_selected:
-            self.selected_ids.add(item_id)
-            widget = self._active_widgets.get(item_id)
-            if widget:
-                widget.set_crop_ratio(self.current_crop_ratio)
-                widget.dimension_label.setText(self.current_crop_format_str)
-                widget.dimension_label.setVisible(bool(self.current_crop_ratio))
-                if self.current_width_cm and self.current_height_cm:
-                    widget.evaluate_quality(self.current_width_cm, self.current_height_cm)
-        else:
-            self.selected_ids.discard(item_id)
-            widget = self._active_widgets.get(item_id)
-            if widget:
-                widget.set_crop_ratio(None)
-                widget.dimension_label.setVisible(False)
-                widget.clear_quality()
-
-    @Slot()
-    def reload_items(self):
-        """
-        Reloads the entire view. Fetches the new total item count
-        and recalculates the layout without destroying widgets manually
-        (let the virtualizer handle it).
-        """
-        logger.debug("Reloading all items in GalleryView.")
-        if self.catalog_manager:
-            self._total_items = self.catalog_manager.get_image_count()
-        else:
-            self._total_items = 0
-        
-        logger.info(f"--- GALLERY VIEW AUDIT ---")
-        logger.info(f"Quantidade carregada pela GalleryView: {self._total_items}")
-        
-        # Clear visible data cache to force a refresh on next update
-        self._visible_item_data.clear()
-        
-        self.recalculate_layout()
-
-    def recalculate_layout(self):
-        """
-        Recalculates column count and the total height of the scroll area
-        based on the current viewport width and total item count.
-        """
-        viewport_width = self.viewport().width()
-        logger.debug(f"recalculate_layout called. viewport_width={viewport_width}, total_items={self._total_items}")
-        if viewport_width == 0:
-            return
-
-        self._columns = max(1, math.floor((viewport_width - self.h_spacing) / (self.item_size.width() + self.h_spacing)))
-        
-        total_rows = math.ceil(self._total_items / self._columns) if self._columns > 0 else 0
-        total_height = total_rows * (self.item_size.height() + self.v_spacing) + self.v_spacing
-        
-        self.verticalScrollBar().setRange(0, max(0, total_height - self.viewport().height()))
-        
-        # Smooth Scrolling Configuration
-        self.verticalScrollBar().setSingleStep(30)
-        # Use a fraction of the viewport for page step to make pg-down smoother
-        self.verticalScrollBar().setPageStep(self.viewport().height() // 2)
-        
-        self.update_visible_widgets()
-
-    def update_visible_widgets(self):
-        """
-        The core of the virtualization. Determines which items should be
-        visible and creates/updates/destroys widgets accordingly.
-        """
-        logger.debug(f"update_visible_widgets called. total_items={self._total_items}, columns={self._columns}")
-        if not self.catalog_manager or self._total_items == 0 or self._columns == 0:
-            return
-
-        scroll_y = self.verticalScrollBar().value()
-        viewport_height = self.viewport().height()
-        row_height = self.item_size.height() + self.v_spacing
-
-        # Calculate the range of visible item indices
-        first_visible_row = max(0, math.floor(scroll_y / row_height))
-        last_visible_row = math.ceil((scroll_y + viewport_height) / row_height)
-        
-        start_index = first_visible_row * self._columns
-        # Limit to the actual number of items
-        end_index = min(self._total_items, (last_visible_row + 1) * self._columns)
-        
-        logger.debug(f"visible rows: {first_visible_row} to {last_visible_row}. start={start_index}, end={end_index}")
-        
-        # Fetch the data for the visible items from the database
-        limit = end_index - start_index
-        if limit <= 0:
-            return
-
-        self._visible_item_data = {
-            item['id']: item for item in self.catalog_manager.get_paginated_view_data(start_index, limit)
-        }
-        visible_ids = set(self._visible_item_data.keys())
-
-        # Destroy widgets that are no longer visible
-        ids_to_destroy = set(self._active_widgets.keys()) - visible_ids
-        for item_id in ids_to_destroy:
-            widget = self._active_widgets.pop(item_id)
-            widget.setParent(None)
-            widget.deleteLater()
-
-        # Create or update widgets for visible items
-        for i, item_id in enumerate(visible_ids):
-            item_data = self._visible_item_data[item_id]
-            
-            # Calculate widget geometry
-            current_index = start_index + i
-            row = current_index // self._columns
-            col = current_index % self._columns
-            x = self.h_spacing + col * (self.item_size.width() + self.h_spacing)
-            y = self.v_spacing + row * (self.item_size.height() + self.v_spacing)
-            
-            rect = QRect(x, y, self.item_size.width(), self.item_size.height())
-
-            widget = self._active_widgets.get(item_id)
-            if not widget:
-                # Create a new widget if it doesn't exist
-                widget = self._create_widget(item_id, item_data)
-            
-            # Update its position relative to the scrollbar
-            widget.setGeometry(rect.translated(0, -scroll_y))
-
-    def _create_widget(self, item_id: str, item_data: dict) -> ImageItemWidget:
-        """Creates and configures a new ImageItemWidget."""
-        logger.debug(f"Creating widget for item_id={item_id}, name={item_data.get('name')}")
-        widget = ImageItemWidget(parent=self.viewport())
-        
-        # Determine selection state
-        is_selected = item_id in self.selected_ids
-        
-        dim_str = self.current_crop_format_str if (is_selected and self.current_crop_ratio) else ""
-        
-        widget.set_item_data(
-            item_id, 
-            item_data.get('name', ''), 
-            dimensions=dim_str,
-            is_selected=is_selected,
-            original_width=item_data.get('width', 0),
-            original_height=item_data.get('height', 0)
-        )
-        
-        if is_selected:
-            widget.set_crop_ratio(self.current_crop_ratio)
-            if self.current_width_cm and self.current_height_cm:
-                widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
-        widget.apply_crop_from_metadata(item_data.get('metadata_json'))
-        
-        # Load the thumbnail from the cached path
-        thumb_path_str = item_data.get('thumbnail_path')
-        if thumb_path_str and Path(thumb_path_str).exists():
-            widget.set_thumbnail(QPixmap(thumb_path_str))
-        
-        widget.clicked.connect(self.item_clicked)
-        widget.selection_changed.connect(self._on_selection_changed)
-        
-        self._active_widgets[item_id] = widget
-        widget.show()
-        return widget
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self.recalculate_layout()
-
-    @Slot(int)
-    def _on_scroll(self, value):
-        self.update_visible_widgets()
-
-    @Slot(list)
-    def _on_items_updated(self, updated_ids: list[str]):
-        """
-        Handles updates for specific items, e.g., when a thumbnail is generated.
-        Fetches data in a single batch to be efficient.
-        """
-        # Filter for only the widgets that are currently active/visible
-        ids_to_update = [item_id for item_id in updated_ids if item_id in self._active_widgets]
-        if not ids_to_update or not self.catalog_manager:
-            return
-
-        # Fetch data for all visible, updated items in one query
-        updated_items_data = self.catalog_manager.get_images_by_ids(ids_to_update)
-
-        for item_data in updated_items_data:
-            item_id = item_data.get('id')
-            widget = self._active_widgets.get(item_id)
-            if widget:
-                thumb_path_str = item_data.get('thumbnail_path')
-                if thumb_path_str and Path(thumb_path_str).exists():
-                    widget.set_thumbnail(QPixmap(thumb_path_str))
-                widget.apply_crop_from_metadata(item_data.get('metadata_json'))
-                        
-    def paintEvent(self, event):
-        # The base class QAbstractScrollArea does not have a default paintEvent that works
-        # well with a custom viewport widget. We can add a simple background paint here if needed.
-        # Or simply pass to avoid any default painting.
-        pass
-
+    def dropEvent(self, event) -> None:
+        if event.mimeData().hasUrls():
+            paths = [
+                str(Path(u.toLocalFile()))
+                for u in event.mimeData().urls()
+                if u.isLocalFile() and u.toLocalFile()
+            ]
+            if paths:
+                self.files_dropped.emit(paths)
+            event.acceptProposedAction()

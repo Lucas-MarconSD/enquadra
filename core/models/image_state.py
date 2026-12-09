@@ -34,6 +34,8 @@ class ImageState:
     crop_source: str = "auto"      # "auto" ou "manual" (manual nunca é sobrescrito em lote)
     crop_format_key: str = ""      # formato/orientação em que o crop atual foi gerado
     rotation: float = 0.0  # In degrees
+    flip_horizontal: bool = False
+    flip_vertical: bool = False
     vision: dict = field(default_factory=dict)
 
     def to_json(self) -> str:
@@ -55,6 +57,14 @@ class ImageState:
             ops.append({
                 "type": "rotation",
                 "degrees": self.rotation
+            })
+
+        # Flip (espelhamento não destrutivo)
+        if self.flip_horizontal or self.flip_vertical:
+            ops.append({
+                "type": "flip",
+                "horizontal": bool(self.flip_horizontal),
+                "vertical": bool(self.flip_vertical),
             })
 
         # Crop
@@ -97,6 +107,10 @@ class ImageState:
                 filtered['crop_source'] = "auto"
             if 'crop_format_key' in filtered and not isinstance(filtered['crop_format_key'], str):
                 filtered['crop_format_key'] = ""
+            if 'flip_horizontal' in filtered:
+                filtered['flip_horizontal'] = bool(filtered['flip_horizontal'])
+            if 'flip_vertical' in filtered:
+                filtered['flip_vertical'] = bool(filtered['flip_vertical'])
             return cls(**filtered)
         except (json.JSONDecodeError, TypeError, ValueError):
             # If data is malformed, return a default state

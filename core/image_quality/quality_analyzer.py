@@ -1,6 +1,8 @@
 import math
-from typing import Tuple
+from typing import Optional, Tuple
+from core.image_quality.print_formats import resolve_orientation_dims
 from core.image_quality.quality_result import QualityLevel, QualityResult
+
 
 class QualityAnalyzer:
     """Analyzes if an image's resolution is sufficient for a specific print size."""
@@ -53,3 +55,61 @@ class QualityAnalyzer:
             required_height_px=req_h,
             message=msg
         )
+
+    @staticmethod
+    def analyze_effective(
+        actual_width_px: int,
+        actual_height_px: int,
+        width_cm: float,
+        height_cm: float,
+        dpi: int,
+        orientation: str = "Auto",
+        rotation_degrees: float = 0.0,
+        crop_width_frac: Optional[float] = None,
+        crop_height_frac: Optional[float] = None,
+    ) -> Tuple[QualityResult, int, int, int]:
+        """
+        Avalia a qualidade considerando rotação, orientação escolhida e recorte ativo,
+        retornando (QualityResult, effective_w_px, effective_h_px, effective_dpi).
+        """
+        w = max(0, int(actual_width_px or 0))
+        h = max(0, int(actual_height_px or 0))
+        if w <= 0 or h <= 0 or width_cm <= 0 or height_cm <= 0 or dpi <= 0:
+            fallback = QualityResult(
+                level=QualityLevel.CRITICAL,
+                actual_width_px=w,
+                actual_height_px=h,
+                required_width_px=0,
+                required_height_px=0,
+                message="Resolução indisponível para o cálculo de impressão.",
+            )
+            return fallback, w, h, 0
+
+        # Rotação em múltiplos ímpares de 90° troca dimensões úteis
+        rot_steps = round((rotation_degrees or 0.0) / 90.0) % 4
+        if rot_steps in (1, 3):
+            w, h = h, w
+
+        if crop_width_frac and 0.01 <= crop_width_frac <= 1.0:
+            w = max(1, int(round(w * crop_width_frac)))
+        if crop_height_frac and 0.01 <= crop_height_frac <= 1.0:
+            h = max(1, int(round(h * crop_height_frac)))
+
+        eff_w_cm, eff_h_cm = resolve_orientation_dims(width_cm, height_cm, w, h, orientation)
+        req_w, req_h = QualityAnalyzer.calculate_required_pixels(eff_w_cm, eff_h_cm, dpi)
+
+        result = QualityAnalyzer.analyze(w, h, eff_w_cm, eff_h_cm, dpi)
+
+        # DPI efetivo usando o lado limitante (ou rotação ótima em Auto)
+        act_short, act_long = min(w, h), max(w, h)
+        cm_short, cm_long = min(eff_w_cm, eff_h_cm), max(eff_w_cm, eff_h_cm)
+        orient_lower = (orientation or "Auto").lower()
+        if "auto" in orient_lower:
+            dpi_short = act_short / (cm_short / 2.54) if cm_short > 0 else 0.0
+            dpi_long = act_long / (cm_long / 2.54) if cm_long > 0 else 0.0
+        else:
+            dpi_short = w / (eff_w_cm / 2.54) if eff_w_cm > 0 else 0.0
+            dpi_long = h / (eff_h_cm / 2.54) if eff_h_cm > 0 else 0.0
+        effective_dpi = max(1, int(round(min(dpi_short, dpi_long))))
+
+        return result, w, h, effective_dpi

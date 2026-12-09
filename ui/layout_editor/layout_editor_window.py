@@ -41,6 +41,8 @@ class LayoutEditorWindow(QMainWindow):
     def _setup_ui(self):
         # Toolbar
         toolbar = QToolBar("Ferramentas")
+        toolbar.setObjectName("EditControlsBar")
+        toolbar.setMovable(False)
         self.addToolBar(toolbar)
         
         btn_save = QPushButton("Salvar como Preset")
