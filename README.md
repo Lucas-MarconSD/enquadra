@@ -60,3 +60,18 @@ pytest -v
 pip-audit -r requirements.txt
 bandit -r config core models processors services ui utils workers app.py main.py
 ```
+
+## Autor e Créditos
+
+Desenvolvido por **Lucas Marcon** ([@Lucas-MarconSD](https://github.com/Lucas-MarconSD)).
+
+### Referências e ativos de terceiros
+- **[PhotoQt](https://photoqt.org/)** — inspiração arquitetural para a camada de plugins de decodificação de imagens (`ImageDecoder` / `PluginManager` / `QtImageDecoder`).
+- **[Lucide Icons](https://lucide.dev/)** — ícones SVG utilizados na interface (`assets/icons/`, licença ISC).
+- **[Inter Font](https://rsms.me/inter/)** — família tipográfica incluída em `assets/fonts/` (licença SIL Open Font License 1.1).
+- **[PySide6](https://doc.qt.io/qtforpython-6/)**, **[Pillow](https://python-pillow.org/)**, **[OpenCV](https://opencv.org/)**, **[NumPy](https://numpy.org/)** e **[QtAwesome](https://github.com/spyder-ide/qtawesome)** — bibliotecas base para interface gráfica, manipulação de imagem e visão computacional.
+
+## Licença
+
+Este projeto é distribuído sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para mais detalhes. Os ativos e bibliotecas de terceiros listados acima permanecem regidos por suas respectivas licenças.
+
