@@ -1,0 +1,12 @@
+/*
+ * Photo Batch Pro - Main Stylesheet
+ */
+
+ImageItemWidget {
+    border: 2px solid transparent;
+    border-radius: 6px;
+}
+
+ImageItemWidget[selected="true"] {
+    border: 2px solid #0078d4; /* Highlight color for selected items */
+}

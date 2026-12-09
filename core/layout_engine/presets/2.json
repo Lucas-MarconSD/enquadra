@@ -1,0 +1,50 @@
+{
+    "id": "2",
+    "name": "2",
+    "description": "",
+    "page": {
+        "name": "A4",
+        "width_cm": 21.0,
+        "height_cm": 29.7,
+        "dpi": 300,
+        "orientation": "vertical",
+        "margin_top_cm": 1.0,
+        "margin_bottom_cm": 1.0,
+        "margin_left_cm": 1.0,
+        "margin_right_cm": 1.0
+    },
+    "photo": {
+        "width_cm": 10.0,
+        "height_cm": 15.0,
+        "photos_per_page": 3,
+        "spacing_cm": 0.5
+    },
+    "placements": [
+        {
+            "x_cm": 2.958539057683841,
+            "y_cm": 15.488688154997797,
+            "width_cm": 15.0,
+            "height_cm": 10.0,
+            "rotation": 0,
+            "alignment": "top-left"
+        },
+        {
+            "x_cm": 10.599695904887717,
+            "y_cm": 0.4674835755173937,
+            "width_cm": 10.0,
+            "height_cm": 15.0,
+            "rotation": 0,
+            "alignment": "top-left"
+        },
+        {
+            "x_cm": 0.5661478643769264,
+            "y_cm": 0.42602263320123157,
+            "width_cm": 10.0,
+            "height_cm": 15.0,
+            "rotation": 0,
+            "alignment": "top-left"
+        }
+    ],
+    "align_horizontal": "center",
+    "align_vertical": "center"
+}

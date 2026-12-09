@@ -1,0 +1,62 @@
+# Photo Batch Pro
+
+Aplicação desktop em **Python + PySide6 (Qt 6)** para **organização, preparação, diagramação de páginas para impressão e exportação de fotos em lote**, com edição não-destrutiva e análise de composição via OpenCV.
+
+## Para que serve
+
+Projetado para acelerar o fluxo de trabalho de fotografia e preparação para laboratório/impressão:
+
+- **Sessões isoladas por pasta:** abre pastas de trabalho mantendo catálogos SQLite independentes (modo WAL) e sessões recentes, sem mover ou alterar os arquivos originais.
+- **Galeria virtualizada e cache:** carrega milhares de fotos sob demanda por paginação no SQLite, com geração de miniaturas em segundo plano e cache local por hash SHA-256 (invalidado automaticamente quando o arquivo muda).
+- **Verificação de qualidade para impressão:** calcula a resolução necessária em pixels a partir do tamanho físico (`10x15 cm`, `13x18 cm`, `15x21 cm`, `20x30 cm`, `3x4`, `A4`, `A3`, `A3+` ou medidas personalizadas) e do DPI configurado, sinalizando imagens ideais, de atenção ou críticas.
+- **Edição não-destrutiva e recorte inteligente:** armazena ajustes de brilho, contraste, saturação, rotação e recorte em estado JSON no catálogo (`ImageState`), com suporte a detecção facial e de saliência (`OpenCV`) para enquadramento automático.
+- **Editor visual de layout (diagramação):** organiza múltiplas fotos em folhas (`A4`, `A3`, `Carta`) com margens, espaçamento, geração automática de grade ou posicionamento manual de slots, além de presets reutilizáveis em JSON.
+- **Exportação em lote em segundo plano:** exporta imagens individuais ou páginas diagramadas em `JPEG`, `PNG` ou `TIFF` com barra de progresso, estimativa de tempo (ETA), sanitização de nomes e proteção contra sobrescrita de originais.
+
+## Estrutura do projeto
+
+```text
+PhotoBatchPro/
+├── main.py              # Ponto de entrada e configuração de logging
+├── app.py               # Inicialização dos serviços e janela principal
+├── config/              # Constantes e configurações (dados/logs em %APPDATA%)
+├── core/
+│   ├── catalog/         # Banco SQLite e repositório de imagens
+│   ├── image_engine/    # Cache, pipeline de renderização, plugins e visão (OpenCV)
+│   ├── layout_engine/   # Presets, cálculo de slots e composição de páginas
+│   ├── layout_editor_app/
+│   ├── models/          # Estado não-destrutivo das imagens (ImageState)
+│   └── session/         # Gerenciamento e persistência de sessões
+├── models/              # Modelos de domínio (ImageItem)
+├── ui/                  # Interface PySide6, galeria virtualizada e editor de layout
+├── workers/             # Workers assíncronos (scanner, preview, visão, exportação)
+├── utils/               # Logging rotativo, tratamento global de erros e segurança de caminhos
+└── tests/               # Testes automatizados (pytest)
+```
+
+## Requisitos e execução
+
+Requer **Python 3.10+** (testado em Python 3.14).
+
+```powershell
+# 1. Criar e ativar o ambiente virtual
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+# 2. Instalar dependências
+pip install -r requirements.txt
+
+# 3. Iniciar a aplicação
+python main.py
+```
+
+Logs, cache de miniaturas, bancos de catálogo e presets do usuário são gravados fora da pasta do código-fonte (em `%APPDATA%\Photo Batch Pro` no Windows).
+
+## Testes e verificação de segurança
+
+```powershell
+pip install -r requirements-dev.txt
+pytest -v
+pip-audit -r requirements.txt
+bandit -r config core models processors services ui utils workers app.py main.py
+```
