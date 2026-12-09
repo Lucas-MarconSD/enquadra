@@ -14,6 +14,7 @@ from PySide6.QtGui import QPixmap, QPainter
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
 from core.catalog.catalog_manager import CatalogManager
+from core.image_quality.print_formats import parse_print_format
 from ui.ui_constants import (
     ITEM_WIDTH,
     ITEM_HEIGHT,
@@ -50,6 +51,7 @@ class GalleryView(QAbstractScrollArea):
         self.current_crop_ratio: float | None = None
         self.current_width_cm: float | None = None
         self.current_height_cm: float | None = None
+        self.current_dpi: int = 300
         self.current_crop_format_str: str = ""
 
         self._connect_signals()
@@ -89,7 +91,7 @@ class GalleryView(QAbstractScrollArea):
             widget.dimension_label.setText(self.current_crop_format_str)
             widget.dimension_label.setVisible(bool(self.current_crop_ratio))
             if self.current_width_cm and self.current_height_cm:
-                widget.evaluate_quality(self.current_width_cm, self.current_height_cm)
+                widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
         logger.info(f"Selected all {len(self.selected_ids)} items.")
 
     @Slot()
@@ -106,48 +108,33 @@ class GalleryView(QAbstractScrollArea):
     @Slot(str)
     def set_global_crop_format(self, format_str: str):
         """Sets the global crop format and updates all selected items instantly."""
-        # Map stores: (ratio, width_cm, height_cm)
-        format_map = {
-            "10x15 cm": (2/3, 10.0, 15.0),
-            "13x18 cm": (13/18, 13.0, 18.0),
-            "15x21 cm": (15/21, 15.0, 21.0),
-            "20x30 cm": (2/3, 20.0, 30.0),
-            "3x4": (3/4, 3.0, 4.0),
-            "A4": (1/1.414, 21.0, 29.7),
-            "A3": (1/1.414, 29.7, 42.0),
-            "A3+": (1/1.44, 32.9, 48.3)
-        }
-        
-        self.current_crop_ratio = None
-        self.current_width_cm = None
-        self.current_height_cm = None
+        self.set_print_settings(format_str, self.current_dpi)
+
+    @Slot(str, int, str)
+    def set_print_settings(self, format_str: str, dpi: int, orientation: str = "Auto"):
+        """Atualiza formato físico e DPI para prévia de corte e avaliação de qualidade."""
+        self.current_dpi = int(dpi)
+        dims = parse_print_format(format_str)
+        if dims:
+            w, h = dims
+            self.current_crop_ratio = w / h if h != 0 else 1.0
+            self.current_width_cm = w
+            self.current_height_cm = h
+        else:
+            self.current_crop_ratio = None
+            self.current_width_cm = None
+            self.current_height_cm = None
         self.current_crop_format_str = format_str if format_str else ""
-        
-        for key, val in format_map.items():
-            if key in format_str:
-                self.current_crop_ratio, self.current_width_cm, self.current_height_cm = val
-                break
-                
-        if self.current_crop_ratio is None:
-            import re
-            m = re.search(r'([\d\.]+)x([\d\.]+) cm', format_str.replace(',', '.'))
-            if m:
-                w, h = float(m.group(1)), float(m.group(2))
-                self.current_crop_ratio = min(w, h) / max(w, h) if w != h else 1.0 # usually ratio is shortest / longest for portrait logic, wait, in map 10x15 is 2/3. So w/h.
-                self.current_crop_ratio = w / h if h != 0 else 1.0
-                self.current_width_cm = w
-                self.current_height_cm = h
                 
         # Update all active widgets that are selected
         for item_id, widget in self._active_widgets.items():
             if item_id in self.selected_ids:
                 widget.set_crop_ratio(self.current_crop_ratio)
-                # Show the text dimension
-                widget.dimension_label.setText(format_str)
+                widget.dimension_label.setText(self.current_crop_format_str)
                 widget.dimension_label.setVisible(bool(self.current_crop_ratio))
                 
                 if self.current_width_cm and self.current_height_cm:
-                    widget.evaluate_quality(self.current_width_cm, self.current_height_cm)
+                    widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
                 else:
                     widget.clear_quality()
 
@@ -299,7 +286,8 @@ class GalleryView(QAbstractScrollArea):
         if is_selected:
             widget.set_crop_ratio(self.current_crop_ratio)
             if self.current_width_cm and self.current_height_cm:
-                widget.evaluate_quality(self.current_width_cm, self.current_height_cm)
+                widget.evaluate_quality(self.current_width_cm, self.current_height_cm, self.current_dpi)
+        widget.apply_crop_from_metadata(item_data.get('metadata_json'))
         
         # Load the thumbnail from the cached path
         thumb_path_str = item_data.get('thumbnail_path')
@@ -342,6 +330,7 @@ class GalleryView(QAbstractScrollArea):
                 thumb_path_str = item_data.get('thumbnail_path')
                 if thumb_path_str and Path(thumb_path_str).exists():
                     widget.set_thumbnail(QPixmap(thumb_path_str))
+                widget.apply_crop_from_metadata(item_data.get('metadata_json'))
                         
     def paintEvent(self, event):
         # The base class QAbstractScrollArea does not have a default paintEvent that works

@@ -26,6 +26,7 @@ class CentralWidget(QWidget):
     """
     # Expose the gallery's signal
     item_selected = Signal(str)
+    files_dropped = Signal(list)
 
     def __init__(
         self,
@@ -85,6 +86,5 @@ class CentralWidget(QWidget):
             file_paths = get_local_file_paths(urls)
             if file_paths:
                 logger.info(f"Dropped {len(file_paths)} files/folders.")
-                # TODO: Handle dropped files
-                print(f"Files to be added: {file_paths}")
+                self.files_dropped.emit(file_paths)
             event.acceptProposedAction()

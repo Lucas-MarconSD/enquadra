@@ -28,6 +28,8 @@ class Sidebar(QWidget):
     """
     adjustments_changed = Signal(str)
     format_changed = Signal(str)
+    print_settings_changed = Signal(str, int, str)  # format_str, dpi, orientation
+    reframe_batch_requested = Signal()
 
     def __init__(self, catalog_manager: CatalogManager, parent=None):
         super().__init__(parent)
@@ -70,8 +72,14 @@ class Sidebar(QWidget):
         
         main_layout.addWidget(self.tabs)
         
+        # Botão de Enquadramento em Lote (pré-visualização na galeria antes de exportar)
+        self.btn_reframe_all = QPushButton("Enquadrar Selecionadas")
+        self.btn_reframe_all.setIcon(IconManager.icon("fa5s.crop-alt"))
+        self.btn_reframe_all.clicked.connect(self.reframe_batch_requested)
+        main_layout.addWidget(self.btn_reframe_all)
+
         # Bottom Button
-        self.btn_apply_all = QPushButton("Aplicar a Todos Selecionados")
+        self.btn_apply_all = QPushButton("Processar e Exportar Lote")
         self.btn_apply_all.setIcon(IconManager.icon("fa5s.check-double", color="white"))
         self.btn_apply_all.setObjectName("btnApplyAll")
         StyleManager.apply_button(self.btn_apply_all, variant="primary")
@@ -85,7 +93,7 @@ class Sidebar(QWidget):
         if not isinstance(custom_sizes, list):
             custom_sizes = []
             
-        default_sizes = ["10x15 cm", "13x18 cm", "15x21 cm", "20x30 cm", "A4", "A3", "A3+"]
+        default_sizes = ["3x4 cm", "5x7 cm", "10x15 cm", "13x18 cm", "15x21 cm", "20x30 cm", "A4", "A3", "A3+"]
         for size in custom_sizes:
             if size not in default_sizes:
                 default_sizes.append(size)
@@ -93,6 +101,7 @@ class Sidebar(QWidget):
         
         self.paper_size = QComboBox()
         self.paper_size.addItems(default_sizes)
+        self.paper_size.setCurrentText("10x15 cm")
         
         self.custom_size_layout = QHBoxLayout()
         self.custom_size_layout.setContentsMargins(0, 0, 0, 0)
@@ -126,7 +135,7 @@ class Sidebar(QWidget):
         self.orientation.addItems(["Auto", "↕ Retrato", "↔ Paisagem"])
         
         self.dpi_spin = QSpinBox()
-        self.dpi_spin.setRange(72, 600)
+        self.dpi_spin.setRange(72, 1200)
         self.dpi_spin.setValue(300)
         
         self.auto_rotate = QCheckBox("Rotação automática")
@@ -178,7 +187,7 @@ class Sidebar(QWidget):
         self.format_combo = QComboBox()
         self.format_combo.addItems(["JPEG", "TIFF 8-bit", "TIFF 16-bit", "PNG"])
         
-        self.quality_slider = self._create_slider(1, 100, 85)
+        self.quality_slider = self._create_slider(1, 100, 95)
         
         self.out_dir = QLineEdit()
         self.out_dir.setPlaceholderText("Pasta de destino...")
@@ -192,7 +201,7 @@ class Sidebar(QWidget):
         dir_layout.addWidget(btn_browse)
         
         self.name_pattern = QLineEdit("")
-        self.name_pattern.setPlaceholderText("Deixe em branco para sem título ou use {nome_original}")
+        self.name_pattern.setPlaceholderText("Em branco mantém o nome original ou use {nome_original}")
         
         self.preset_combo = QComboBox()
         
@@ -272,9 +281,22 @@ class Sidebar(QWidget):
         self.paper_size.currentTextChanged.connect(self._on_paper_size_changed)
         self.custom_width.valueChanged.connect(self._emit_custom_format)
         self.custom_height.valueChanged.connect(self._emit_custom_format)
+        self.dpi_spin.valueChanged.connect(self._emit_print_settings)
+        self.orientation.currentTextChanged.connect(self._emit_print_settings)
         
         # Initialize default state
         self._on_paper_size_changed(self.paper_size.currentText())
+
+    def current_format_str(self) -> str:
+        text = self.paper_size.currentText()
+        if text == "Personalizado...":
+            return f"{self.custom_width.value():g}x{self.custom_height.value():g} cm"
+        return text
+
+    def _emit_print_settings(self, *_args):
+        fmt = self.current_format_str()
+        self.format_changed.emit(fmt)
+        self.print_settings_changed.emit(fmt, self.dpi_spin.value(), self.orientation.currentText())
 
     def _on_paper_size_changed(self, text: str):
         if text == "Personalizado...":
@@ -282,13 +304,11 @@ class Sidebar(QWidget):
             self._emit_custom_format()
         else:
             self.custom_size_widget.setVisible(False)
-            self.format_changed.emit(text)
+            self._emit_print_settings()
             
     def _emit_custom_format(self):
         if self.paper_size.currentText() == "Personalizado...":
-            w = self.custom_width.value()
-            h = self.custom_height.value()
-            self.format_changed.emit(f"{w:g}x{h:g} cm")
+            self._emit_print_settings()
             
     def _save_custom_size(self):
         w = self.custom_width.value()

@@ -7,6 +7,7 @@ Coordinates the rendering of an image with its non-destructive adjustments.
 import logging
 from pathlib import Path
 from PIL import Image
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QImage, QPixmap
 
 from core.catalog.catalog_manager import CatalogManager
@@ -24,28 +25,43 @@ class RenderPipeline:
         self.catalog_manager = catalog_manager
         self.accelerator = accelerator
 
-    def render_preview(self, image_id: str) -> QImage | None:
+    def render_preview(
+        self,
+        image_id: str,
+        include_crop: bool = True,
+        max_size: QSize | None = None,
+    ) -> QImage | None:
         """
         Renders a preview of an image with its current adjustments.
 
-        This method loads an image, applies its non-destructive adjustment
-        recipe via the GPU accelerator (with CPU fallback), and returns a QImage.
+        Args:
+            include_crop: Se False, aplica tom e rotação sem recortar a foto
+                          (usado no modo de ajuste manual do enquadramento).
+            max_size: Downscale opcional na decodificação para preview rápido.
         """
-        processed_img = self.render_image(image_id)
+        processed_img = self.render_image(
+            image_id, include_crop=include_crop, max_size=max_size
+        )
         if processed_img:
             return self._pil_to_qimage(processed_img)
         return None
 
-    def render_image(self, image_id: str) -> Image.Image | None:
+    def render_image(
+        self,
+        image_id: str,
+        include_crop: bool = True,
+        max_size: QSize | None = None,
+    ) -> Image.Image | None:
         """
         Loads an image, applies adjustments, and returns a PIL Image.
         """
+        if not self.catalog_manager:
+            return None
         image_data = self.catalog_manager.get_image_data_by_id(image_id)
         if not image_data:
             logger.warning(f"Could not render image for non-existent image ID: {image_id}")
             return None
 
-        # For now, we load the original. In a future step, we'd load a cached preview.
         image_path_str = image_data.get("path")
         if not image_path_str:
             logger.error(f"No valid path found for image ID: {image_id}")
@@ -61,7 +77,9 @@ class RenderPipeline:
             return None
             
         try:
-            img_qimage, orig_size, err = decoder.load_image(image_path_str)
+            img_qimage, orig_size, err = decoder.load_image(
+                image_path_str, requested_size=max_size
+            )
             if not img_qimage:
                 logger.error(f"RenderPipeline failed to load {image_path_str}: {err}")
                 return None
@@ -77,6 +95,8 @@ class RenderPipeline:
             
             # Get the standardized list of operations
             operations = state.to_operations_list()
+            if not include_crop:
+                operations = [op for op in operations if op.get("type") != "crop"]
             
             # Apply the processing via the accelerator
             processed_img = self.accelerator.apply_pipeline(img, operations)
@@ -90,25 +110,68 @@ class RenderPipeline:
         
         return None
 
-    def apply_smart_crop(self, image_id: str, target_ratio: float, image_width: int, image_height: int) -> bool:
+    def save_manual_crop(
+        self,
+        image_id: str,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        format_key: str = "",
+    ) -> bool:
+        """Salva um recorte ajustado manualmente pelo operador (crop_source='manual')."""
+        if not self.catalog_manager:
+            return False
+        image_data = self.catalog_manager.get_image_data_by_id(image_id)
+        if not image_data:
+            return False
+
+        from core.models.image_state import CropState
+
+        x = max(0.0, min(1.0, float(x)))
+        y = max(0.0, min(1.0, float(y)))
+        width = max(0.02, min(1.0 - x, float(width)))
+        height = max(0.02, min(1.0 - y, float(height)))
+
+        state = ImageState.from_json(image_data.get("metadata_json"))
+        state.crop = CropState(x=x, y=y, width=width, height=height)
+        state.crop_source = "manual"
+        if format_key:
+            state.crop_format_key = format_key
+
+        self.catalog_manager._repository.update_field(
+            image_id, "metadata_json", state.to_json()
+        )
+        self.catalog_manager.items_updated.emit([image_id])
+        return True
+
+    def apply_smart_crop(
+        self,
+        image_id: str,
+        target_ratio: float,
+        image_width: int,
+        image_height: int,
+        orientation: str = "Auto",
+        format_key: str = "",
+        force: bool = False,
+    ) -> bool:
         """
         Reads vision metadata and applies the smart crop to the image state.
-        
-        Args:
-            image_id: The ID of the image to process.
-            target_ratio: The target aspect ratio (width / height).
-            image_width: Original image width.
-            image_height: Original image height.
-            
-        Returns:
-            True if successful, False otherwise.
+        Respeita ajustes manuais (crop_source == 'manual'), a menos que force=True.
         """
+        if not self.catalog_manager or image_width <= 0 or image_height <= 0:
+            return False
+
         image_data = self.catalog_manager.get_image_data_by_id(image_id)
         if not image_data:
             return False
             
         state_json = image_data.get("metadata_json")
         state = ImageState.from_json(state_json)
+
+        if state.crop_source == "manual" and state.crop is not None and not force:
+            logger.debug(f"Preserving manual crop for {image_id}.")
+            return False
         
         if not state.vision:
             logger.debug(f"No vision metadata found for {image_id}. Smart crop skipped.")
@@ -118,7 +181,9 @@ class RenderPipeline:
         from core.models.image_state import CropState
         
         analyzer = CompositionAnalyzer()
-        crop_px = analyzer.get_recommended_crop(state.vision, image_width, image_height, target_ratio)
+        crop_px = analyzer.get_recommended_crop(
+            state.vision, image_width, image_height, target_ratio, orientation=orientation
+        )
         
         # Convert pixel crop to relative CropState (0.0 - 1.0)
         state.crop = CropState(
@@ -127,6 +192,9 @@ class RenderPipeline:
             width=crop_px["width"] / image_width,
             height=crop_px["height"] / image_height
         )
+        state.crop_source = "auto"
+        if format_key:
+            state.crop_format_key = format_key
         
         # Save back to database
         new_json = state.to_json()

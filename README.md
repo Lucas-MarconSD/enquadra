@@ -9,9 +9,12 @@ Projetado para acelerar o fluxo de trabalho de fotografia e preparação para la
 - **Sessões isoladas por pasta:** abre pastas de trabalho mantendo catálogos SQLite independentes (modo WAL) e sessões recentes, sem mover ou alterar os arquivos originais.
 - **Galeria virtualizada e cache:** carrega milhares de fotos sob demanda por paginação no SQLite, com geração de miniaturas em segundo plano e cache local por hash SHA-256 (invalidado automaticamente quando o arquivo muda).
 - **Verificação de qualidade para impressão:** calcula a resolução necessária em pixels a partir do tamanho físico (`10x15 cm`, `13x18 cm`, `15x21 cm`, `20x30 cm`, `3x4`, `A4`, `A3`, `A3+` ou medidas personalizadas) e do DPI configurado, sinalizando imagens ideais, de atenção ou críticas.
-- **Edição não-destrutiva e recorte inteligente:** armazena ajustes de brilho, contraste, saturação, rotação e recorte em estado JSON no catálogo (`ImageState`), com suporte a detecção facial e de saliência (`OpenCV`) para enquadramento automático.
+- **Edição não-destrutiva e Enquadra (enquadramento inteligente):**
+  - Armazena ajustes de brilho, contraste, saturação, rotação e recorte em estado JSON no catálogo (`ImageState`), sem modificar os arquivos originais.
+  - Detecta rostos frontais/de perfil, olhos (`OpenCV Haar Cascades`) e regiões de saliência (`SubjectDetector`) respeitando orientação EXIF, calculando um recorte que preserva cabeças, grupos e composições deslocadas lateralmente.
+  - Pré-visualização com alternância entre **Enquadramento (Original)** (caixa interativa travada na proporção alvo para ajuste manual individual) e **Resultado Final**, protegendo ajustes manuais contra sobrescrita em lote.
 - **Editor visual de layout (diagramação):** organiza múltiplas fotos em folhas (`A4`, `A3`, `Carta`) com margens, espaçamento, geração automática de grade ou posicionamento manual de slots, além de presets reutilizáveis em JSON.
-- **Exportação em lote em segundo plano:** exporta imagens individuais ou páginas diagramadas em `JPEG`, `PNG` ou `TIFF` com barra de progresso, estimativa de tempo (ETA), sanitização de nomes e proteção contra sobrescrita de originais.
+- **Exportação em lote em segundo plano:** redimensiona para a dimensão física configurada (`cm` + `DPI`), grava metadados de DPI e perfil ICC, suporta `JPEG`, `PNG` e `TIFF` com barra de progresso, ETA, sanitização de nomes e proteção contra sobrescrita de originais.
 
 ## Estrutura do projeto
 

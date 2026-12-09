@@ -31,6 +31,8 @@ class ImageState:
     """
     tone: ToneState = field(default_factory=ToneState)
     crop: CropState | None = None
+    crop_source: str = "auto"      # "auto" ou "manual" (manual nunca é sobrescrito em lote)
+    crop_format_key: str = ""      # formato/orientação em que o crop atual foi gerado
     rotation: float = 0.0  # In degrees
     vision: dict = field(default_factory=dict)
 
@@ -91,6 +93,10 @@ class ImageState:
                 filtered['crop'] = CropState(**{k: v for k, v in filtered['crop'].items() if k in valid_crop})
             if 'vision' in filtered and not isinstance(filtered['vision'], dict):
                 filtered['vision'] = {}
+            if 'crop_source' in filtered and filtered['crop_source'] not in ("auto", "manual"):
+                filtered['crop_source'] = "auto"
+            if 'crop_format_key' in filtered and not isinstance(filtered['crop_format_key'], str):
+                filtered['crop_format_key'] = ""
             return cls(**filtered)
         except (json.JSONDecodeError, TypeError, ValueError):
             # If data is malformed, return a default state

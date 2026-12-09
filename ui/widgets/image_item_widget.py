@@ -199,6 +199,29 @@ class ImageItemWidget(QFrame):
         """Sets the crop ratio for the visual overlay."""
         self.crop_overlay.set_crop_ratio(ratio)
 
+    def set_crop_box(
+        self,
+        crop_box: tuple[float, float, float, float] | None,
+        crop_source: str = "auto",
+    ):
+        """Sets the exact normalized crop box (auto or manual) on the thumbnail."""
+        self.crop_overlay.set_crop_box(crop_box, crop_source)
+
+    def apply_crop_from_metadata(self, metadata_json: str | None) -> None:
+        """Updates thumbnail overlay from persisted ImageState metadata_json."""
+        if not metadata_json:
+            self.crop_overlay.set_crop_box(None, "auto")
+            return
+        from core.models.image_state import ImageState
+        state = ImageState.from_json(metadata_json)
+        if state.crop:
+            self.crop_overlay.set_crop_box(
+                (state.crop.x, state.crop.y, state.crop.width, state.crop.height),
+                state.crop_source,
+            )
+        else:
+            self.crop_overlay.set_crop_box(None, "auto")
+
     def mousePressEvent(self, event: QMouseEvent):
         """Emits a signal when the widget is clicked."""
         if self.item_id:

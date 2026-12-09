@@ -2,38 +2,47 @@
 Export Worker
 =============
 
-A QRunnable/QThread that processes and exports a batch of selected images.
+A QRunnable/QThread that processes and exports a batch of selected images,
+preserving intelligent/manual framing, physical cm/DPI dimensions and color profiles.
 """
 import logging
 import os
 import time
 from pathlib import Path
-from PySide6.QtCore import QObject, QRunnable, Signal, Slot
+
+from PIL import Image
+from PySide6.QtCore import QObject, Signal, Slot
 
 from core.catalog.catalog_manager import CatalogManager
-from core.image_engine.image_decoder import ImageDecoder
+from core.image_engine.cache_manager import CacheManager
 from core.image_engine.image_processor import ImageProcessor
-from core.models.image_state import ImageState, CropState
+from core.image_engine.vision.composition_analyzer import CompositionAnalyzer, VISION_VERSION
+from core.image_engine.vision.face_detector import FaceDetector
+from core.image_engine.vision.subject_detector import SubjectDetector
+from core.image_quality.print_formats import target_pixels_for_print
 from core.layout_engine.layout_manager import LayoutManager
+from core.layout_engine.page_composer import PageComposer
 from core.layout_engine.page_layout import PageLayout, PlacedPhoto
 from core.layout_engine.placement import PlacementCalculator
-from core.layout_engine.page_composer import PageComposer
+from core.models.image_state import CropState, ImageState
 from utils.path_safety import is_within, safe_filename, unique_path
-from PIL import Image
-
 
 logger = logging.getLogger(__name__)
 
+
 class ExportWorkerSignals(QObject):
     """Signals for the export worker."""
-    progress = Signal(int, int, str) # current, total, time_remaining
-    item_processed = Signal(str, bool) # item_id, success
-    finished = Signal(int, int) # success_count, error_count
+
+    progress = Signal(int, int, str)  # current, total, time_remaining
+    item_processed = Signal(str, bool)  # item_id, success
+    finished = Signal(int, int)  # success_count, error_count
+
 
 class ExportWorker(QObject):
     """
-    Worker that runs in the background to export images.
+    Worker that runs in the background to smart-frame, resize and export images.
     """
+
     def __init__(
         self,
         catalog_manager: CatalogManager,
@@ -44,100 +53,144 @@ class ExportWorker(QObject):
         target_ratio: float | None,
         name_pattern: str,
         layout_preset_id: str | None = None,
-        project_name: str | None = None
+        project_name: str | None = None,
+        width_cm: float | None = None,
+        height_cm: float | None = None,
+        dpi: int = 300,
+        orientation: str = "Auto",
+        embed_icc: bool = True,
+        cache_manager: CacheManager | None = None,
+        format_key: str = "",
     ):
         super().__init__()
         self.catalog_manager = catalog_manager
         self.selected_ids = selected_ids
         self.output_dir = output_dir
-        self.output_format = output_format.lower() # e.g. 'jpeg', 'png', 'tiff 8-bit'
+        self.output_format = output_format.lower()  # e.g. 'jpeg', 'png', 'tiff 8-bit'
         self.quality = max(1, min(100, int(quality)))
         self.target_ratio = target_ratio
         self.name_pattern = name_pattern
         self.layout_preset_id = layout_preset_id
         self.project_name = project_name or "PhotoBatch"
-        
+        self.width_cm = width_cm
+        self.height_cm = height_cm
+        self.dpi = max(36, min(1200, int(dpi)))
+        self.orientation = orientation or "Auto"
+        self.embed_icc = embed_icc
+        self.cache_manager = cache_manager
+        self.format_key = format_key or (
+            f"{width_cm:g}x{height_cm:g} cm|{self.orientation}" if (width_cm and height_cm) else ""
+        )
+
         self.signals = ExportWorkerSignals()
         from core.image_engine.plugin_manager import PluginManager
+
         self.plugin_manager = PluginManager()
         self.processor = ImageProcessor()
-        
+        self._face_detector: FaceDetector | None = None
+        self._subject_detector: SubjectDetector | None = None
+        self._composition_analyzer = CompositionAnalyzer()
+
         self.is_cancelled = False
 
     def cancel(self):
         """Signals the worker to stop processing."""
         self.is_cancelled = True
 
+    def _get_vision_detectors(self) -> tuple[FaceDetector, SubjectDetector]:
+        if self._face_detector is None:
+            self._face_detector = FaceDetector()
+        if self._subject_detector is None:
+            self._subject_detector = SubjectDetector()
+        return self._face_detector, self._subject_detector
+
     @Slot()
     def run(self):
         logger.info(f"Starting ExportWorker for {len(self.selected_ids)} items.")
-        
+
         try:
             os.makedirs(self.output_dir, exist_ok=True)
         except Exception as e:
             logger.error(f"Failed to create output directory {self.output_dir}: {e}")
             self.signals.finished.emit(0, len(self.selected_ids))
             return
-            
+
         pil_format = "JPEG"
         if "png" in self.output_format:
             pil_format = "PNG"
         elif "tiff" in self.output_format:
             pil_format = "TIFF"
-            
-        if self.layout_preset_id:
-            self._run_layout_mode(pil_format)
+
+        try:
+            if self.layout_preset_id:
+                self._run_layout_mode(pil_format)
+            else:
+                self._run_individual_mode(pil_format)
+        finally:
+            if self._face_detector is not None:
+                self._face_detector.close()
+                self._face_detector = None
+
+    def _build_individual_filename(self, input_path: str, index: int, pil_format: str) -> str:
+        original_name = Path(input_path).stem
+        fallback_name = original_name or f"sem_titulo_{index + 1:03d}"
+        pattern = (self.name_pattern or "").strip()
+        if not pattern:
+            out_name = fallback_name
         else:
-            self._run_individual_mode(pil_format)
-            
+            out_name = pattern.replace("{nome_original}", original_name)
+            if "{nome_original}" not in pattern:
+                out_name = f"{out_name}_{index + 1:03d}"
+
+        out_name = safe_filename(out_name, fallback=fallback_name)
+        ext = ".jpg" if pil_format == "JPEG" else f".{pil_format.lower()}"
+        if not out_name.lower().endswith(ext):
+            out_name += ext
+        return out_name
+
     def _run_individual_mode(self, pil_format: str):
         success_count = 0
         error_count = 0
         total = len(self.selected_ids)
         start_time = time.time()
-        
+
         for i, item_id in enumerate(self.selected_ids):
             if self.is_cancelled:
                 logger.info("ExportWorker cancelled.")
                 break
-                
+
             try:
-                processed_image, input_path = self._process_single_image(item_id)
-                
-                original_name = Path(input_path).stem
-                fallback_name = f"sem_titulo_{i+1:03d}"
-                if not self.name_pattern.strip():
-                    out_name = fallback_name
-                else:
-                    out_name = self.name_pattern.replace("{nome_original}", original_name)
-                    if "{nome_original}" not in self.name_pattern:
-                        # Sem placeholder, todos os itens teriam o mesmo nome e
-                        # um sobrescreveria o outro: acrescenta um contador.
-                        out_name = f"{out_name}_{i+1:03d}"
-                # Sanitiza: remove separadores, '..', caminhos absolutos e nomes reservados.
-                out_name = safe_filename(out_name, fallback=fallback_name)
-                ext = ".jpg" if pil_format == "JPEG" else f".{pil_format.lower()}"
-                if not out_name.lower().endswith(ext):
-                    out_name += ext
-                    
+                processed_image, input_path, icc_bytes = self._process_single_image(
+                    item_id, resize_to_print=True
+                )
+                out_name = self._build_individual_filename(input_path, i, pil_format)
                 out_path = self._resolve_output_path(out_name, source_path=input_path)
-                
+
                 processed_image = self._prepare_for_format(processed_image, pil_format)
-                save_kwargs = {}
+                save_kwargs: dict = {"dpi": (self.dpi, self.dpi)}
                 if pil_format == "JPEG":
-                    save_kwargs['quality'] = self.quality
+                    save_kwargs["quality"] = self.quality
+                    save_kwargs["optimize"] = True
+                    if self.quality >= 90:
+                        save_kwargs["subsampling"] = 0
+                elif pil_format == "PNG":
+                    save_kwargs["optimize"] = True
+
+                if self.embed_icc and icc_bytes:
+                    save_kwargs["icc_profile"] = icc_bytes
+
                 processed_image.save(out_path, format=pil_format, **save_kwargs)
-                
+
                 success_count += 1
                 self.signals.item_processed.emit(item_id, True)
             except Exception as e:
                 logger.error(f"Error exporting {item_id}: {e}", exc_info=True)
                 error_count += 1
                 self.signals.item_processed.emit(item_id, False)
-                
+
             finally:
                 self._update_progress(i, total, start_time)
-                
+
         logger.info(f"ExportWorker finished. Success: {success_count}, Errors: {error_count}")
         self.signals.finished.emit(success_count, error_count)
 
@@ -148,32 +201,33 @@ class ExportWorker(QObject):
             logger.error(f"Preset {self.layout_preset_id} not found.")
             self.signals.finished.emit(0, len(self.selected_ids))
             return
-            
+
         success_count = 0
         error_count = 0
         total = len(self.selected_ids)
         start_time = time.time()
-        
+
         placements = PlacementCalculator.calculate_placements(preset)
         photos_per_page = len(placements) if placements else preset.photo.photos_per_page
-        
+
         page_number = 1
         current_page = PageLayout(
             page_number=page_number,
             preset_id=preset.id,
             dpi=preset.page.dpi,
             width_px=preset.page.width_px(),
-            height_px=preset.page.height_px()
+            height_px=preset.page.height_px(),
         )
-        
+
         for i, item_id in enumerate(self.selected_ids):
             if self.is_cancelled:
                 break
-                
+
             try:
-                processed_image, input_path = self._process_single_image(item_id)
-                
-                # Determine size based on the specific placement slot
+                processed_image, input_path, _ = self._process_single_image(
+                    item_id, resize_to_print=False
+                )
+
                 placement_idx = len(current_page.placed_photos)
                 if placement_idx < len(placements):
                     p = placements[placement_idx]
@@ -182,17 +236,20 @@ class ExportWorker(QObject):
                 else:
                     photo_w = preset.photo.width_px(preset.page.dpi)
                     photo_h = preset.photo.height_px(preset.page.dpi)
-                
+
                 placed_photo = PlacedPhoto(
                     image=processed_image,
                     original_path=input_path,
                     original_name=Path(input_path).name,
                     item_id=item_id,
                     index=i,
-                    x_px=0, y_px=0, width_px=photo_w, height_px=photo_h
+                    x_px=0,
+                    y_px=0,
+                    width_px=photo_w,
+                    height_px=photo_h,
                 )
                 current_page.add_photo(placed_photo)
-                
+
                 if current_page.is_full(photos_per_page):
                     self._compose_and_save_page(current_page, preset, pil_format, placements)
                     page_number += 1
@@ -201,33 +258,32 @@ class ExportWorker(QObject):
                         preset_id=preset.id,
                         dpi=preset.page.dpi,
                         width_px=preset.page.width_px(),
-                        height_px=preset.page.height_px()
+                        height_px=preset.page.height_px(),
                     )
-                
+
                 success_count += 1
                 self.signals.item_processed.emit(item_id, True)
             except Exception as e:
                 logger.error(f"Error exporting {item_id}: {e}", exc_info=True)
                 error_count += 1
                 self.signals.item_processed.emit(item_id, False)
-                
+
             finally:
                 self._update_progress(i, total, start_time)
-                
-        # Save remaining incomplete page
+
         if len(current_page.placed_photos) > 0 and not self.is_cancelled:
             try:
                 self._compose_and_save_page(current_page, preset, pil_format, placements)
             except Exception as e:
                 logger.error(f"Error saving final page: {e}", exc_info=True)
-                
+
         logger.info(f"ExportWorker finished. Success: {success_count}, Errors: {error_count}")
         self.signals.finished.emit(success_count, error_count)
-        
+
     def _compose_and_save_page(self, page: PageLayout, preset, pil_format: str, placements=None):
         if placements is None:
             placements = PlacementCalculator.calculate_placements(preset)
-            
+
         for idx, photo in enumerate(page.placed_photos):
             if idx < len(placements):
                 p = placements[idx]
@@ -235,22 +291,23 @@ class ExportWorker(QObject):
                 photo.y_px = p.y_px(preset.page.dpi)
                 photo.width_px = p.width_px(preset.page.dpi)
                 photo.height_px = p.height_px(preset.page.dpi)
-                
+
         composed = PageComposer.compose(page)
-        
+
         safe_project = safe_filename(self.project_name, fallback="PhotoBatch")
         out_name = f"{safe_project}_Pagina_{page.page_number:02d}"
         ext = ".jpg" if pil_format == "JPEG" else f".{pil_format.lower()}"
         out_name += ext
-        
+
         out_path = self._resolve_output_path(out_name)
         composed = self._prepare_for_format(composed, pil_format)
         save_kwargs = {}
         if pil_format == "JPEG":
-            save_kwargs['quality'] = self.quality
-            
-        # Ensure dpi is passed to save if supported
-        save_kwargs['dpi'] = (preset.page.dpi, preset.page.dpi)
+            save_kwargs["quality"] = self.quality
+            if self.quality >= 90:
+                save_kwargs["subsampling"] = 0
+
+        save_kwargs["dpi"] = (preset.page.dpi, preset.page.dpi)
         composed.save(out_path, format=pil_format, **save_kwargs)
 
     def _resolve_output_path(self, out_name: str, source_path: str | None = None) -> Path:
@@ -279,52 +336,119 @@ class ExportWorker(QObject):
             return image.convert("RGB")
         return image
 
-    def _process_single_image(self, item_id: str):
+    def _ensure_smart_crop(
+        self,
+        item_id: str,
+        image: Image.Image,
+        state: ImageState,
+    ) -> ImageState:
+        """
+        Garante um recorte inteligente para `self.target_ratio`, preservando
+        sempre qualquer ajuste manual do operador (crop_source == 'manual').
+        """
+        if not self.target_ratio:
+            return state
+
+        if state.crop_source == "manual" and state.crop is not None:
+            return state
+
+        if state.crop is not None and (
+            not self.format_key or state.crop_format_key == self.format_key
+        ):
+            return state
+
+        w, h = image.size
+        state_changed = False
+
+        if not state.vision or state.vision.get("version") != VISION_VERSION:
+            import cv2
+            import numpy as np
+
+            small = image.copy()
+            small.thumbnail((640, 640), Image.Resampling.BILINEAR)
+            rgb = np.array(small.convert("RGB"))
+            bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+            face_det, subj_det = self._get_vision_detectors()
+            faces = face_det.detect(bgr)
+            subject = subj_det.detect(bgr)
+            state.vision = self._composition_analyzer.analyze(faces, subject)
+            state_changed = True
+
+        crop_px = self._composition_analyzer.get_recommended_crop(
+            state.vision, w, h, self.target_ratio, orientation=self.orientation
+        )
+        state.crop = CropState(
+            x=crop_px["x"] / w,
+            y=crop_px["y"] / h,
+            width=crop_px["width"] / w,
+            height=crop_px["height"] / h,
+        )
+        state.crop_source = "auto"
+        if self.format_key:
+            state.crop_format_key = self.format_key
+        state_changed = True
+
+        if state_changed:
+            self.catalog_manager._repository.update_field(
+                item_id, "metadata_json", state.to_json()
+            )
+        return state
+
+    def _process_single_image(self, item_id: str, resize_to_print: bool = True):
         item_data = self.catalog_manager._repository.get_image_by_id(item_id)
         if not item_data:
             raise ValueError(f"Item {item_id} not found in catalog.")
-            
-        input_path = item_data.get('path')
-        state_json = item_data.get('metadata_json')
-        
+
+        input_path = item_data.get("path")
+        state_json = item_data.get("metadata_json")
+
         ext = Path(input_path).suffix.lower()
-        if ext.startswith('.'):
+        if ext.startswith("."):
             ext = ext[1:]
         decoder = self.plugin_manager.get_decoder_for_extension(ext)
         if not decoder:
-            raise ValueError(f"Formato não suportado: Não há plugin instalado capaz de ler a extensão '{ext}'.")
-            
+            raise ValueError(
+                f"Formato não suportado: Não há plugin instalado capaz de ler a extensão '{ext}'."
+            )
+
         img_qimage, orig_size, err = decoder.load_image(input_path)
         if not img_qimage:
-            raise IOError(f"Falha ao decodificar a imagem {input_path} usando o plugin {decoder.name}: {err}")
-            
+            raise IOError(
+                f"Falha ao decodificar a imagem {input_path} usando o plugin {decoder.name}: {err}"
+            )
+
+        icc_bytes = b""
+        try:
+            icc_bytes = bytes(img_qimage.colorSpace().iccProfile())
+        except Exception:
+            icc_bytes = b""
+
         from PIL.ImageQt import fromqimage
+
         image = fromqimage(img_qimage)
-        if image.mode != "RGB" and image.mode != "RGBA":
+        if image.mode not in ("RGB", "RGBA"):
             image = image.convert("RGB")
-            
+
+        orig_w, orig_h = image.size
         state = ImageState.from_json(state_json) if state_json else ImageState()
-        
-        if self.target_ratio:
-            w, h = image.size
-            current_ratio = w / h
-            effective_ratio = self.target_ratio
-            if (current_ratio >= 1.0 and effective_ratio < 1.0) or (current_ratio < 1.0 and effective_ratio >= 1.0):
-                effective_ratio = 1.0 / effective_ratio
-            
-            crop_w, crop_h = 1.0, 1.0
-            if current_ratio > effective_ratio:
-                crop_w = (h * effective_ratio) / w
-            else:
-                crop_h = (w / effective_ratio) / h
-                
-            crop_x = (1.0 - crop_w) / 2
-            crop_y = (1.0 - crop_h) / 2
-            state.crop = CropState(x=crop_x, y=crop_y, width=crop_w, height=crop_h)
-        
+        state = self._ensure_smart_crop(item_id, image, state)
+
         operations = state.to_operations_list()
+        if resize_to_print and self.width_cm and self.height_cm:
+            crop_ref_w = max(1, int(round(state.crop.width * orig_w))) if state.crop else orig_w
+            crop_ref_h = max(1, int(round(state.crop.height * orig_h))) if state.crop else orig_h
+            target_w, target_h = target_pixels_for_print(
+                self.width_cm,
+                self.height_cm,
+                self.dpi,
+                crop_ref_w,
+                crop_ref_h,
+                orientation=self.orientation,
+            )
+            operations.append({"type": "resize", "width": target_w, "height": target_h})
+
         processed_image = self.processor.apply_operations(image, operations)
-        return processed_image, input_path
+        return processed_image, input_path, icc_bytes
 
     def _update_progress(self, current_index: int, total: int, start_time: float):
         elapsed = time.time() - start_time

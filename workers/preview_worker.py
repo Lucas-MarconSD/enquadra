@@ -95,6 +95,18 @@ class PreviewWorker(QObject):
             return False
 
         updated = False
+        # Backfill de dimensões caso o catálogo antigo tenha registros com width/height == 0.
+        if not image_data.get("width") or not image_data.get("height"):
+            from core.image_engine.plugin_manager import PluginManager
+            decoder = PluginManager().get_decoder_for_extension(Path(original_path_str).suffix.lower())
+            if decoder:
+                img_size = decoder.load_size(original_path_str)
+                if img_size:
+                    self.catalog_manager._repository.update_dimensions(
+                        image_id, img_size.width(), img_size.height()
+                    )
+                    updated = True
+
         # 1. Process Thumbnail
         thumb_path = self.cache_manager.get_thumbnail_path(original_path_str)
         if not thumb_path.exists():

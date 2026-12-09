@@ -35,6 +35,10 @@ class ImageProcessor:
                 processed_image = self._apply_rotation(processed_image, op.get("degrees", 0.0))
             elif op_type == "crop":
                 processed_image = self._apply_crop(processed_image, op.get("box", {}))
+            elif op_type == "resize":
+                processed_image = self._apply_resize(
+                    processed_image, op.get("width", 0), op.get("height", 0)
+                )
         
         return processed_image
 
@@ -77,13 +81,17 @@ class ImageProcessor:
             return image
             
         w, h = image.size
-        # Convert relative coordinates to absolute pixel values
-        left = int(box.get("x", 0.0) * w)
-        top = int(box.get("y", 0.0) * h)
-        right = int((box.get("x", 0.0) + box.get("width", 1.0)) * w)
-        bottom = int((box.get("y", 0.0) + box.get("height", 1.0)) * h)
+        left = max(0, min(w - 1, int(round(box.get("x", 0.0) * w))))
+        top = max(0, min(h - 1, int(round(box.get("y", 0.0) * h))))
+        right = max(left + 1, min(w, int(round((box.get("x", 0.0) + box.get("width", 1.0)) * w))))
+        bottom = max(top + 1, min(h, int(round((box.get("y", 0.0) + box.get("height", 1.0)) * h))))
 
-        # Ensure the crop box is valid
         if right > left and bottom > top:
             image = image.crop((left, top, right, bottom))
+        return image
+
+    def _apply_resize(self, image: Image.Image, width: int, height: int) -> Image.Image:
+        """Resizes image to exact pixel dimensions using high-quality LANCZOS."""
+        if width > 0 and height > 0 and image.size != (width, height):
+            return image.resize((int(width), int(height)), Image.Resampling.LANCZOS)
         return image

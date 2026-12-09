@@ -133,7 +133,7 @@ class ImageRepository:
         ordered by path. This is for the virtualized gallery view.
         """
         sql = """
-        SELECT id, path, name, thumbnail_path, width, height
+        SELECT id, path, name, thumbnail_path, width, height, metadata_json
         FROM images
         ORDER BY path
         LIMIT ? OFFSET ?;
@@ -167,4 +167,14 @@ class ImageRepository:
             self.conn.commit()
         except sqlite3.Error as e:
             logger.error(f"Failed to update field {field_name} for image {image_id}: {e}")
+
+    def update_dimensions(self, image_id: str, width: int, height: int):
+        """Updates stored width and height for an image record."""
+        sql = "UPDATE images SET width = ?, height = ? WHERE id = ?;"
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute(sql, (int(width), int(height), image_id))
+            self.conn.commit()
+        except sqlite3.Error as e:
+            logger.error(f"Failed to update dimensions for image {image_id}: {e}")
 
