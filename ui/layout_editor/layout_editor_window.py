@@ -124,6 +124,9 @@ class LayoutEditorWindow(QMainWindow):
             preset_name = dialog.preset_name
             success = self.controller.save_preset(preset_name)
             if success:
+                parent_win = self.parent()
+                if parent_win is not None and hasattr(parent_win, "sidebar"):
+                    parent_win.sidebar.load_presets()
                 QMessageBox.information(self, "Sucesso", f"Preset '{preset_name}' salvo com sucesso!")
             else:
                 QMessageBox.critical(self, "Erro", f"Falha ao salvar '{preset_name}'.")

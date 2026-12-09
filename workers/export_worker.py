@@ -224,18 +224,30 @@ class ExportWorker(QObject):
                 break
 
             try:
-                processed_image, input_path, _ = self._process_single_image(
-                    item_id, resize_to_print=False
-                )
-
                 placement_idx = len(current_page.placed_photos)
                 if placement_idx < len(placements):
                     p = placements[placement_idx]
                     photo_w = p.width_px(preset.page.dpi)
                     photo_h = p.height_px(preset.page.dpi)
+                    slot_ratio = (p.width_cm / p.height_cm) if p.height_cm > 0 else self.target_ratio
+                    slot_fmt_key = f"{p.width_cm:g}x{p.height_cm:g} cm|Auto"
                 else:
                     photo_w = preset.photo.width_px(preset.page.dpi)
                     photo_h = preset.photo.height_px(preset.page.dpi)
+                    slot_ratio = (
+                        preset.photo.width_cm / preset.photo.height_cm
+                        if preset.photo.height_cm > 0
+                        else self.target_ratio
+                    )
+                    slot_fmt_key = f"{preset.photo.width_cm:g}x{preset.photo.height_cm:g} cm|Auto"
+
+                processed_image, input_path, _ = self._process_single_image(
+                    item_id,
+                    resize_to_print=False,
+                    ratio_override=slot_ratio,
+                    orientation_override="Auto",
+                    format_key_override=slot_fmt_key,
+                )
 
                 placed_photo = PlacedPhoto(
                     image=processed_image,
@@ -341,20 +353,25 @@ class ExportWorker(QObject):
         item_id: str,
         image: Image.Image,
         state: ImageState,
+        ratio_override: float | None = None,
+        orientation_override: str | None = None,
+        format_key_override: str | None = None,
     ) -> ImageState:
         """
-        Garante um recorte inteligente para `self.target_ratio`, preservando
-        sempre qualquer ajuste manual do operador (crop_source == 'manual').
+        Garante um recorte inteligente para `ratio_override` / `self.target_ratio`,
+        preservando sempre qualquer ajuste manual do operador (crop_source == 'manual').
         """
-        if not self.target_ratio:
+        eff_ratio = ratio_override if ratio_override is not None else self.target_ratio
+        eff_orientation = orientation_override or self.orientation
+        eff_key = format_key_override if format_key_override is not None else self.format_key
+
+        if not eff_ratio:
             return state
 
         if state.crop_source == "manual" and state.crop is not None:
             return state
 
-        if state.crop is not None and (
-            not self.format_key or state.crop_format_key == self.format_key
-        ):
+        if state.crop is not None and (not eff_key or state.crop_format_key == eff_key):
             return state
 
         w, h = image.size
@@ -375,7 +392,7 @@ class ExportWorker(QObject):
             state_changed = True
 
         crop_px = self._composition_analyzer.get_recommended_crop(
-            state.vision, w, h, self.target_ratio, orientation=self.orientation
+            state.vision, w, h, eff_ratio, orientation=eff_orientation
         )
         state.crop = CropState(
             x=crop_px["x"] / w,
@@ -384,8 +401,8 @@ class ExportWorker(QObject):
             height=crop_px["height"] / h,
         )
         state.crop_source = "auto"
-        if self.format_key:
-            state.crop_format_key = self.format_key
+        if eff_key:
+            state.crop_format_key = eff_key
         state_changed = True
 
         if state_changed:
@@ -394,7 +411,14 @@ class ExportWorker(QObject):
             )
         return state
 
-    def _process_single_image(self, item_id: str, resize_to_print: bool = True):
+    def _process_single_image(
+        self,
+        item_id: str,
+        resize_to_print: bool = True,
+        ratio_override: float | None = None,
+        orientation_override: str | None = None,
+        format_key_override: str | None = None,
+    ):
         item_data = self.catalog_manager._repository.get_image_by_id(item_id)
         if not item_data:
             raise ValueError(f"Item {item_id} not found in catalog.")
@@ -431,7 +455,14 @@ class ExportWorker(QObject):
 
         orig_w, orig_h = image.size
         state = ImageState.from_json(state_json) if state_json else ImageState()
-        state = self._ensure_smart_crop(item_id, image, state)
+        state = self._ensure_smart_crop(
+            item_id,
+            image,
+            state,
+            ratio_override=ratio_override,
+            orientation_override=orientation_override,
+            format_key_override=format_key_override,
+        )
 
         operations = state.to_operations_list()
         if resize_to_print and self.width_cm and self.height_cm:

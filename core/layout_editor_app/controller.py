@@ -99,8 +99,9 @@ class LayoutEditorController:
         """Rotates a slot 90 degrees by swapping its width and height."""
         slot = self.get_slot_by_id(slot_id)
         if slot:
-            # Swap dimensions
+            # Swap dimensions and track slot rotation
             slot.width_cm, slot.height_cm = slot.height_cm, slot.width_cm
+            slot._rotation = (getattr(slot, "_rotation", 0) + 90) % 360
             
             # Reposition slightly to keep center in the same place
             diff_w = slot.width_cm - slot.height_cm
@@ -166,7 +167,7 @@ class LayoutEditorController:
                     y_cm=slot.y_cm,
                     width_cm=slot.width_cm,
                     height_cm=slot.height_cm,
-                    rotation=0,
+                    rotation=getattr(slot, "_rotation", 0),
                     alignment="top-left"
                 )
                 placements.append(p)

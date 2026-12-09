@@ -96,6 +96,7 @@ class PageCanvas(QGraphicsView):
             
             self.scene.addItem(item)
             self.slot_items[slot_model.id] = item
+            self._update_slot_visuals(slot_model.id)
             
     def _handle_swap(self, source_id: str, target_id: str):
         """Called when a slot is dropped onto another slot."""
@@ -117,12 +118,13 @@ class PageCanvas(QGraphicsView):
         slot_model = self.controller.get_slot_by_id(slot_id)
         if item and slot_model:
             if slot_model.linked_image:
-                # In a real app we'd load the pixmap here, or cache it.
-                # For now, we assume the controller will notify us or we just get the path.
                 from PySide6.QtGui import QPixmap
-                path = slot_model.linked_image.get('path')
-                if path:
-                    item.set_pixmap(QPixmap(path))
+                cached_pix = slot_model.linked_image.get("pixmap")
+                if cached_pix and not cached_pix.isNull():
+                    item.set_pixmap(cached_pix)
+                else:
+                    path = slot_model.linked_image.get("path")
+                    item.set_pixmap(QPixmap(path) if path else None)
             else:
                 item.set_pixmap(None)
         

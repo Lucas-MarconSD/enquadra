@@ -1,8 +1,27 @@
 from PIL import Image, ImageOps
 from core.layout_engine.page_layout import PageLayout
 
+
 class PageComposer:
     """Composes a physical page with placed photos."""
+
+    @staticmethod
+    def _fit_to_slot(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
+        """
+        Ajusta a foto ao tamanho do slot. Se a orientação da foto (retrato/paisagem)
+        for oposta à do slot, gira 90° automaticamente para aproveitar toda a área
+        sem cortar as extremidades.
+        """
+        iw, ih = img.size
+        if iw > 0 and ih > 0 and target_w > 0 and target_h > 0:
+            img_is_landscape = iw > ih
+            slot_is_landscape = target_w > target_h
+            if iw != ih and target_w != target_h and img_is_landscape != slot_is_landscape:
+                img = img.transpose(Image.Transpose.ROTATE_270)
+
+        if img.size != (target_w, target_h):
+            img = ImageOps.fit(img, (target_w, target_h), Image.Resampling.LANCZOS)
+        return img
 
     @staticmethod
     def compose(page: PageLayout) -> Image.Image:
@@ -10,24 +29,11 @@ class PageComposer:
         Creates a new canvas for the page and pastes all placed photos onto it.
         Returns the final PIL Image ready to be saved.
         """
-        # Create a white canvas matching the page dimensions
         canvas = Image.new("RGB", (page.width_px, page.height_px), "white")
-        
-        # We need the DPI to save it correctly later, though PIL holds it in info dict sometimes.
-        # But for placing, we just work with pixels.
-        
+
         for p in page.placed_photos:
-            img = p.image
-            
-            # Ensure the image fits exactly into the bounding box defined by width_px and height_px.
-            # Usually the image should already be cropped to the correct aspect ratio by the processor,
-            # but we scale it precisely to the target size just in case.
-            if img.size != (p.width_px, p.height_px):
-                img = ImageOps.fit(img, (p.width_px, p.height_px), Image.Resampling.LANCZOS)
-                
+            img = PageComposer._fit_to_slot(p.image, p.width_px, p.height_px)
             canvas.paste(img, (p.x_px, p.y_px))
-            
-        # Store DPI info into the image so that when saved, it uses this DPI.
-        canvas.info['dpi'] = (page.dpi, page.dpi)
-            
+
+        canvas.info["dpi"] = (page.dpi, page.dpi)
         return canvas

@@ -1,7 +1,7 @@
 import logging
 from typing import Callable, Optional
 from PySide6.QtCore import Qt, QRectF, QLineF
-from PySide6.QtGui import QPixmap, QPen, QColor, QPainter, QBrush, QDrag
+from PySide6.QtGui import QPixmap, QPen, QColor, QPainter, QBrush, QDrag, QTransform
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsSceneMouseEvent, QApplication
 
 logger = logging.getLogger(__name__)
@@ -63,9 +63,14 @@ class SlotGraphicsItem(QGraphicsItem):
     def paint(self, painter: QPainter, option, widget):
         rect = self.boundingRect()
         
-        if self.pixmap:
+        if self.pixmap and not self.pixmap.isNull():
+            draw_pix = self.pixmap
+            pw, ph = draw_pix.width(), draw_pix.height()
+            if pw != ph and self.width_px != self.height_px and (pw > ph) != (self.width_px > self.height_px):
+                draw_pix = draw_pix.transformed(QTransform().rotate(90), Qt.TransformationMode.SmoothTransformation)
+
             # Draw image
-            scaled_pixmap = self.pixmap.scaled(
+            scaled_pixmap = draw_pix.scaled(
                 int(self.width_px), int(self.height_px),
                 Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                 Qt.TransformationMode.SmoothTransformation
